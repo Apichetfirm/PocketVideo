@@ -78,16 +78,16 @@ class WindowsPackagingTestSuite(unittest.TestCase):
         """Prevent republishing the stale 404 asset or an unaudited digest.
 
         Asset URL and SHA-256 are from the BtbN GitHub release asset metadata
-        (autobuild-2026-10-27-18-38, asset ID 682510708).
+        (autobuild-2026-10-31-12-59, asset ID 695397320).
         """
         self.assertEqual(
             _fetch_mod.PINNED_FFMPEG_URL,
             "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
-            "autobuild-2026-10-27-18-38/ffmpeg-N-128121-g86444dd368-win64-gpl.zip",
+            "autobuild-2026-10-31-12-59/ffmpeg-N-128227-g4811625b5f-win64-gpl.zip",
         )
         self.assertEqual(
             _fetch_mod.PINNED_FFMPEG_SHA256,
-            "1eb70a550388567bc2abbb2d164814f722f36a034fd927dcdfb217bc7e94930c",
+            "3a5cdb3b83dd1b62b29d946d3655a14d787e5e81d947ad68202a1a400095d2f8",
         )
 
 
