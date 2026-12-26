@@ -1,5 +1,8 @@
 # PocketVideo Release Notes
 
+## v1.3.5 — iPhone Spatial Audio Fix (development, not public release)
+- Fixed iPhone videos with spatial audio (`apple_apac`) failing to compress or convert. The unsupported track is left out with a warning and the standard AAC track is kept. A file whose only audio is unsupported is stopped instead of being exported silent.
+
 ## v1.3.4 — Windows HEVC 2-Pass Hotfix (development, not public release)
 - Fixed Maximum Space Saving + 2-Pass with libx265 on Windows: use FFmpeg `-pass` and `-passlogfile` instead of embedding a `C:` absolute stats path inside colon-delimited `-x265-params`.
 - Added regression coverage for Windows paths/spaces, genuine HEVC pass 1+2 with audio and primary-video-only mapping that ignores DJI proprietary data tracks.

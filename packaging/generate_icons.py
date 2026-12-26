@@ -17,24 +17,29 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "assets"
 
 
-def render_icon() -> Image.Image:
-    n = 1024
-    gradient = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(gradient)
-    top, bottom = (78, 138, 255), (108, 66, 215)
+def _vgrad(n: int, top: tuple, bottom: tuple) -> Image.Image:
+    g = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(g)
     for y in range(n):
         k = y / max(n - 1, 1)
         rgb = tuple(round(a * (1 - k) + b * k) for a, b in zip(top, bottom))
-        draw.line((0, y, n, y), fill=(*rgb, 255))
-    mask = Image.new("L", (n, n))
-    md = ImageDraw.Draw(mask)
-    md.rounded_rectangle((41, 41, 983, 983), radius=246, fill=255)
+        d.line((0, y, n, y), fill=(*rgb, 255))
+    return g
+
+
+def render_icon() -> Image.Image:
+    """Graphite Gold mark: graphite tile, solid gold screen, play cut-out."""
+    n = 1024
+    s = n / 100
+    tile = Image.new("L", (n, n))
+    ImageDraw.Draw(tile).rounded_rectangle((4 * s, 4 * s, 96 * s, 96 * s), radius=24 * s, fill=255)
     canvas = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    canvas.paste(gradient, (0, 0), mask)
-    out = ImageDraw.Draw(canvas)
-    out.rounded_rectangle((205, 246, 819, 778), radius=123, fill="white")
-    out.polygon(((440, 358), (440, 665), (686, 512)), fill=(66, 108, 232, 255))
-    out.rounded_rectangle((318, 713, 702, 743), radius=15, fill=(220, 229, 255, 255))
+    canvas.paste(_vgrad(n, (38, 38, 42), (14, 14, 16)), (0, 0), tile)
+    screen = Image.new("L", (n, n))
+    sd = ImageDraw.Draw(screen)
+    sd.rounded_rectangle((20 * s, 24 * s, 80 * s, 76 * s), radius=12 * s, fill=255)
+    sd.polygon(((43 * s, 35 * s), (43 * s, 65 * s), (67 * s, 50 * s)), fill=0)
+    canvas.paste(_vgrad(n, (226, 192, 120), (176, 132, 62)), (0, 0), screen)
     return canvas
 
 

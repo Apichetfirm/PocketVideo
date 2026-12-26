@@ -63,18 +63,22 @@ class UIResourceControlsTestSuite(unittest.TestCase):
                     [10, 20, 30, 40, 50, 60, 70, 75, 80, 85, 90, 95, 100, "custom"],
                 )
 
-                # Both the visual comparison table and the preset cards select
-                # the very same backend preset.
-                window._on_preset_selected(PresetId.MAX_SPACE_SAVING)
+                # A goal row updates the controller and reveals its own options.
+                window.preset_rows[PresetId.MAX_SPACE_SAVING].button.click()
                 self.assertEqual(controller.active_preset, PresetId.MAX_SPACE_SAVING)
-                self.assertEqual(window.preset_table.currentRow(), list(PresetId).index(PresetId.MAX_SPACE_SAVING))
-
-                self.assertEqual(window.preset_table.rowCount(), 5)
-                self.assertEqual(window.preset_tabs.currentIndex(), 0)
-                self.assertIn("QScrollArea", window.styleSheet())
-                self.assertIn("QTableWidget", window.styleSheet())
-                window.pref_quality.setChecked(True)
+                self.assertFalse(window.chk_max_two_pass.isHidden())
+                self.assertEqual(set(window.preset_rows), set(PresetId))
+                window.preset_rows[PresetId.BEST_QUALITY].button.click()
                 self.assertEqual(controller.active_preset, PresetId.BEST_QUALITY)
+                self.assertTrue(window.chk_max_two_pass.isHidden())
+                self.assertEqual(
+                    [pid for pid, row in window.preset_rows.items() if row.button.isChecked()],
+                    [PresetId.BEST_QUALITY],
+                )
+                window.preset_rows[PresetId.CUSTOM_SIZE].button.click()
+                self.assertFalse(window.target_size_frame.isHidden())
+                window.target_size_spin.setValue(25)
+                self.assertEqual(controller.target_size_mb, 25)
 
                 # Default output folder must survive a fresh controller startup.
                 persistent = root / "saved_output"

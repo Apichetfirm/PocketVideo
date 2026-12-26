@@ -1,0 +1,72 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8">
+<style>
+:root{--bg:#121214;--side:#18181B;--card:#1B1B1F;--line:#2A2A30;--txt:#ECEAE6;--mut:#8E8A84;--sub:#B9B5AE;--gold:#C9A35B;--gold2:#E2C078;--soft:#2A2418}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1366px;height:768px;background:var(--bg);color:var(--txt);font-family:"Leelawadee UI","Segoe UI",sans-serif;font-size:13px;display:flex;overflow:hidden}
+.side{width:210px;background:var(--side);border-right:1px solid var(--line);padding:22px 16px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;gap:10px;align-items:center;margin-bottom:22px}
+.logo{width:40px;height:40px;border-radius:10px;background:linear-gradient(#26262A,#0E0E10);display:grid;place-items:center}
+.logo i{width:24px;height:20px;border-radius:5px;background:linear-gradient(var(--gold2),#B0843E);clip-path:polygon(0 0,100% 0,100% 100%,0 100%,0 0,38% 22%,38% 78%,74% 50%,38% 22%,0 0)}
+.brand b{font-size:16px}.brand small{display:block;color:var(--mut);font-size:11px}
+.nav{padding:10px 12px;border-radius:9px;color:var(--sub);font-weight:600}.nav.on{background:var(--soft);color:var(--gold)}
+.side .grow{flex:1}.side .foot{color:var(--mut);font-size:12px}
+main{flex:1;padding:24px 28px;display:flex;flex-direction:column;gap:14px;min-width:0}
+h1{font-size:20px;font-weight:700}
+.seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+.seg span{padding:7px 16px;border-radius:7px;color:var(--sub);font-weight:600}.seg span.on{background:var(--soft);color:var(--gold)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.step{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14px;margin-bottom:10px}
+.step em{font-style:normal;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--gold);color:var(--gold);display:grid;place-items:center;font-size:12px}
+.mut{color:var(--mut)}.sub{color:var(--sub)}
+.drop{border:1.5px dashed var(--line);border-radius:12px;padding:14px;display:flex;align-items:center;gap:16px}
+.btn{padding:8px 14px;border-radius:9px;background:#232328;border:1px solid var(--line);font-weight:600;white-space:nowrap}
+.ghost{padding:8px 10px;color:var(--sub);font-weight:600}
+.primary{background:var(--gold);color:#1B1408;border-radius:12px;padding:13px 26px;font-size:15px;font-weight:700;text-align:center}
+.goals{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.goal{border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px;background:#17171A}
+.goal.on{border:1.5px solid var(--gold);background:var(--soft)}
+.goal b{font-size:14px}.goal .tag{font-size:11px;color:var(--gold);font-weight:700}
+.meter{display:flex;gap:3px;align-items:center;font-size:11px;color:var(--mut)}.meter i{width:14px;height:4px;border-radius:2px;background:#3A3A40}.meter i.f{background:var(--gold)}
+.row{display:flex;gap:10px;align-items:center}
+.field{flex:1;background:#232328;border:1px solid var(--line);border-radius:9px;padding:8px 10px;color:var(--sub);overflow:hidden;white-space:nowrap}
+.file{display:flex;align-items:center;gap:12px;padding:10px 4px;border-bottom:1px solid var(--line)}
+.thumb{width:64px;height:38px;border-radius:6px;background:linear-gradient(135deg,#3a3a42,#222)}
+.file .n{flex:1;min-width:0}.file .n b{display:block;font-size:13px}.est{text-align:right;font-weight:700}.est small{display:block;color:var(--mut);font-weight:400}
+.pill{font-size:11px;padding:3px 8px;border-radius:9px;background:var(--soft);color:var(--gold);font-weight:700}
+.chip{padding:6px 12px;border-radius:8px;border:1px solid var(--line);color:var(--sub);font-weight:600}.chip.on{border-color:var(--gold);color:var(--gold);background:var(--soft)}
+.big{font-size:30px;font-weight:700}
+.label{font-size:12px;color:var(--mut);margin-bottom:6px}
+.hint{font-size:12px;color:var(--mut)}
+</style></head><body>
+<aside class="side">
+ <div class="brand"><div class="logo"><i></i></div><div><b>PocketVideo</b><small>Firm Impulse</small></div></div>
+ <div class="nav on">บีบอัด / แปลงไฟล์</div><div class="nav">คิวงาน</div><div class="nav">ประวัติ</div><div class="nav">ตั้งค่า</div>
+ <div class="grow"></div><div class="foot">ไทย · โหมดมืด</div>
+</aside>
+<main id="m"></main>
+<script>
+var goals=[["สมดุล","แนะนำ","เล็กลง ~55%",3,4,"ใช้ได้ทุกงาน"],["ไฟล์เล็กสุด","","เล็กลง ~75%",5,2,"ส่งไลน์ / ประหยัดที่"],["คุณภาพสูงสุด","","เล็กลง ~30%",2,5,"เก็บงานสำคัญ"],["เร็วสุด","","เล็กลง ~45%",3,3,"งานด่วน"],["กำหนดขนาด","","ใส่ MB เอง",0,0,"เช่น ส่งอีเมล 25 MB"]];
+function meter(n,l){var s='<div class="meter">'+l+'&nbsp;';for(var i=1;i<=5;i++)s+='<i class="'+(i<=n?'f':'')+'"></i>';return s+'</div>';}
+function goalCards(sel){return '<div class="goals">'+goals.map(function(g,i){return '<div class="goal '+(i==sel?'on':'')+'"><div class="row" style="justify-content:space-between"><b>'+g[0]+'</b>'+(g[1]?'<span class="tag">'+g[1]+'</span>':'')+'</div><div class="sub">'+g[2]+'</div>'+(g[3]?meter(g[3],'เล็ก')+meter(g[4],'คม'):'<div class="field" style="flex:none;padding:5px 8px">25 MB</div>')+'<div class="hint">'+g[5]+'</div></div>';}).join('')+'</div>';}
+var files=[["IMG_2041.MOV","4K · 1:42 · H.264","1.84 GB","≈ 820 MB"],["งานแต่ง_พี่บอล.mp4","1080p · 12:05 · H.264","2.10 GB","≈ 940 MB"],["screen-record.mp4","1440p · 3:20 · H.264","610 MB","≈ 210 MB"]];
+function fileRows(){return files.map(function(f){return '<div class="file"><div class="thumb"></div><div class="n"><b>'+f[0]+'</b><span class="mut">'+f[1]+'</span></div><div class="est">'+f[3]+'<small>จาก '+f[2]+'</small></div><span class="ghost">✕</span></div>';}).join('');}
+var head='<div class="row" style="justify-content:space-between"><h1>บีบอัดวิดีโอ</h1><div class="seg"><span class="on">บีบอัด</span><span>แปลงไฟล์</span></div></div>';
+var C={
+A: head+'<div class="card"><div class="step"><em>1</em>เลือกไฟล์</div><div class="drop"><div style="flex:1"><b>ลากไฟล์หรือโฟลเดอร์มาวาง</b><div class="hint">MP4, MOV, HEIC, JPG, PNG และอื่น ๆ</div></div><span class="btn">+ เพิ่มไฟล์</span><span class="btn">เพิ่มโฟลเดอร์</span></div><div class="hint" style="margin-top:8px">เลือกแล้ว 3 ไฟล์ · 4.55 GB &nbsp;<span style="color:var(--gold)">ดูรายการ ▾</span></div></div>'
+ +'<div class="card"><div class="step"><em>2</em>ต้องการแบบไหน</div>'+goalCards(0)+'</div>'
+ +'<div class="card"><div class="step"><em>3</em>บันทึกและเริ่ม</div><div class="row"><div class="field">C:\\Users\\Me\\Videos\\PocketVideo_Output</div><span class="btn">เปลี่ยน</span><div style="width:24px"></div><div class="primary" style="width:300px">เริ่มบีบอัด · ≈ 1.97 GB</div></div>'
+ +'<div class="row" style="margin-top:10px;justify-content:space-between"><span class="hint">ไฟล์ต้นฉบับไม่ถูกแก้ไข · H.265 · MP4 · เปิดบนมือถือรุ่นใหม่ได้</span><span class="ghost">ตั้งค่าขั้นสูง ▸</span></div></div>',
+B: head+'<div style="display:flex;gap:14px;flex:1;min-height:0">'
+ +'<div class="card" style="flex:1.5;display:flex;flex-direction:column"><div class="row" style="justify-content:space-between;margin-bottom:6px"><b style="font-size:14px">ไฟล์ 3 รายการ · 4.55 GB</b><div class="row"><span class="btn">+ เพิ่มไฟล์</span><span class="btn">เพิ่มโฟลเดอร์</span><span class="ghost">ล้าง</span></div></div>'+fileRows()+'<div class="drop" style="margin-top:auto;justify-content:center;color:var(--mut)">ลากไฟล์เพิ่มมาวางที่นี่</div></div>'
+ +'<div class="card" style="width:400px;display:flex;flex-direction:column;gap:14px"><div><div class="label">เป้าหมาย</div>'
+ +goals.map(function(g,i){return '<div class="goal '+(i==0?'on':'')+'" style="flex-direction:row;align-items:center;justify-content:space-between;padding:9px 12px;margin-bottom:6px"><b style="font-size:13px">'+g[0]+(g[1]?' <span class="tag">· '+g[1]+'</span>':'')+'</b><span class="sub" style="font-size:12px">'+g[2]+'</span></div>';}).join('')
+ +'</div><div><div class="label">ใช้เปิดบน</div><div class="row"><span class="chip on">มือถือรุ่นใหม่ (H.265)</span><span class="chip">ทุกเครื่อง (H.264)</span></div></div>'
+ +'<div><div class="label">บันทึกที่</div><div class="row"><div class="field">...\\Videos\\PocketVideo_Output</div><span class="btn">เปลี่ยน</span></div></div>'
+ +'<div style="margin-top:auto"><div class="row" style="justify-content:space-between;margin-bottom:8px"><span class="hint">คาดว่าได้</span><b>4.55 GB → ≈ 1.97 GB</b></div><div class="primary">เริ่มบีบอัด</div><div class="ghost" style="text-align:center;margin-top:6px">ตั้งค่าขั้นสูง ▸</div></div></div></div>',
+Cc: head+'<div class="card" style="padding:26px 30px;display:flex;gap:28px;align-items:center"><div style="flex:1"><div class="sub">พร้อมบีบอัด 3 ไฟล์</div><div class="row" style="gap:16px;margin:6px 0 4px"><span class="big">4.55 GB</span><span class="big mut">→</span><span class="big" style="color:var(--gold)">≈ 1.97 GB</span></div><div class="hint">ประหยัดที่ได้ประมาณ 2.58 GB · ใช้เวลาประมาณ 9 นาที</div></div>'
+ +'<div style="width:300px;display:flex;flex-direction:column;gap:8px"><div class="primary">เริ่มบีบอัด</div><div class="row" style="justify-content:center;gap:4px"><span class="hint">โหมด</span><span class="pill">สมดุล</span><span class="ghost">เปลี่ยน ▾</span></div></div></div>'
+ +'<div class="card" style="flex:1;display:flex;flex-direction:column"><div class="row" style="justify-content:space-between"><b style="font-size:14px">ไฟล์</b><div class="row"><span class="btn">+ เพิ่มไฟล์</span><span class="btn">เพิ่มโฟลเดอร์</span><span class="ghost">ล้าง</span></div></div>'+fileRows()+'<div class="drop" style="margin-top:auto;justify-content:center;color:var(--mut)">ลากไฟล์เพิ่มมาวางที่นี่</div></div>'
+ +'<div class="row" style="justify-content:space-between"><span class="hint">บันทึกที่ C:\\Users\\Me\\Videos\\PocketVideo_Output &nbsp;<span style="color:var(--gold)">เปลี่ยน</span> · ต้นฉบับไม่ถูกแก้ไข</span><span class="ghost">ตั้งค่าขั้นสูง ▸</span></div>'
+};
+document.getElementById('m').innerHTML=C[location.hash.slice(1)||'A'];
+</script></body></html>

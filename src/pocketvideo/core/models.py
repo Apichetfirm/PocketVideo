@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -130,6 +130,11 @@ class VideoStreamInfo:
         return f"{self.effective_width}x{self.effective_height}"
 
 
+# Codecs FFmpeg can list but not decode. iPhones store spatial audio as APAC
+# beside a normal AAC track.
+UNDECODABLE_AUDIO_CODECS = frozenset({"apple_apac"})
+
+
 @dataclass(frozen=True)
 class AudioStreamInfo:
     """Metadata for a single audio stream extracted via FFprobe."""
@@ -180,6 +185,19 @@ class MediaMetadata:
     @property
     def primary_audio(self) -> Optional[AudioStreamInfo]:
         return self.audio_streams[0] if self.audio_streams else None
+
+    @property
+    def unsupported_audio_codecs(self) -> list[str]:
+        return sorted({a.codec_name for a in self.audio_streams} & UNDECODABLE_AUDIO_CODECS)
+
+    def with_decodable_audio(self) -> MediaMetadata:
+        """Return this media without audio tracks that FFmpeg cannot decode."""
+        if not self.unsupported_audio_codecs:
+            return self
+        return replace(
+            self,
+            audio_streams=[a for a in self.audio_streams if a.codec_name not in UNDECODABLE_AUDIO_CODECS],
+        )
 
     @property
     def total_audio_bitrate_bps(self) -> int:
