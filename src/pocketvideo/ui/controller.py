@@ -261,6 +261,9 @@ class AppController:
                     f"[{meta.file_path.name}] {t('warn_hdr_detected', hdr_format=v.hdr_format_name)}"
                 )
 
+            if meta.unsupported_audio_codecs:
+                warnings.append(f"[{meta.file_path.name}] {t('warn_spatial_audio')}")
+
             if self.active_preset == PresetId.CUSTOM_SIZE and meta.media_kind == "video":
                 plan = self.preview_target_size_plan(meta)
                 if plan.warning_message_key:
@@ -274,7 +277,7 @@ class AppController:
         if target_media is None:
             raise ValueError("No media file selected for target size calculation.")
         return calculate_target_size_plan(
-            target_media,
+            target_media.with_decodable_audio(),
             target_size_mb=self.target_size_mb,
             compatibility_mode=self.compatibility_mode,
         )
@@ -283,7 +286,7 @@ class AppController:
         self, media: MediaMetadata, target_container: str
     ) -> tuple[OperationMode, str]:
         """Determine whether conversion uses Fast Smart Remux or Full Transcoding."""
-        ok, explanation = can_smart_remux(media, target_container)
+        ok, explanation = can_smart_remux(media.with_decodable_audio(), target_container)
         if ok:
             return OperationMode.SMART_REMUX, explanation
         return OperationMode.CONVERT_TRANSCODE, explanation

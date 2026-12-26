@@ -125,6 +125,25 @@ def validate_preflight(
     return warnings
 
 
+def _select_audio(media: MediaMetadata) -> tuple[MediaMetadata, list[str], list[str]]:
+    """Return the media to plan with, its audio ``-map`` arguments and any warnings."""
+    skipped = media.unsupported_audio_codecs
+    if not skipped:
+        return media, ["-map", "0:a?"], []
+
+    media = media.with_decodable_audio()
+    if not media.audio_streams:
+        raise EncodingValidationError(
+            f"The only audio in this file uses an unsupported format ({', '.join(skipped)}); "
+            "stopped so the exported video does not lose its sound."
+        )
+    map_args = [arg for a in media.audio_streams for arg in ("-map", f"0:{a.index}")]
+    return media, map_args, [
+        f"Unsupported audio track left out ({', '.join(skipped)}, e.g. iPhone spatial audio); "
+        "the standard audio track is kept."
+    ]
+
+
 def _resolve_thread_count(spec: EncodingJobSpec) -> int:
     if spec.resource_limits.cpu_threads > 0:
         return spec.resource_limits.cpu_threads
@@ -144,6 +163,8 @@ def build_encode_plan(
 ) -> PlannedEncodeExecution:
     """Construct safe, validated FFmpeg command argument lists for 1-pass or 2-pass execution."""
     warnings = validate_preflight(spec, media, binaries)
+    media, audio_map_args, audio_warnings = _select_audio(media)
+    warnings.extend(audio_warnings)
     work_dir.mkdir(parents=True, exist_ok=True)
 
     container = spec.target_container.lower().lstrip(".")
@@ -176,8 +197,8 @@ def build_encode_plan(
         str(spec.input_path.resolve()),
     ]
 
-    # Map primary video and all audio streams cleanly
-    stream_map_args = ["-map", "0:v:0", "-map", "0:a?"]
+    # Map primary video and every audio stream FFmpeg can decode
+    stream_map_args = ["-map", "0:v:0", *audio_map_args]
     if spec.advanced.preserve_subtitles and sub_mode not in ("none", "drop"):
         stream_map_args.extend(["-map", "0:s?"])
 

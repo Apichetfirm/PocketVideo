@@ -1,20 +1,7 @@
 """PySide6 / Qt 6 Modern Desktop Interface for PocketVideo.
 
-Implements:
-- Header with application name, quick language toggle (Thai default / English), and Dark/Light theme toggle
-- Main Dashboard:
-  - Drag-and-drop video zone (`DragDropVideoZone`) + Add Files + Add Folder
-  - Selected media inspection summary (resolution, FPS, VFR, HDR10/Dolby Vision, Android metadata, efficiency warnings)
-  - Five visually distinct Compression Preset cards (Presets A–E) with Thai & English titles, badges, and descriptions
-  - Custom Target File Size input (MB / GB) with live two-pass bitrate & quality-risk calculator
-  - Before/After Frame Comparison & Short Sample Compression dialog
-  - Output container selector, Android compatibility mode selector, separate destination folder selector, and prominent Start button
-  - Expandable Advanced Settings panel (Codec, Encoder, CRF, Bitrate, Resolution, FPS, Speed Preset, Audio, Two-Pass, Resource Controls)
-- Secondary Views:
-  - Convert View (clearly distinguishing Fast Lossless Smart Remux vs Full Transcoding)
-  - Processing Queue View (per-file & overall progress, FPS, speed, elapsed, ETA, Pause/Resume, Cancel, Cancel All, Retry Failed)
-  - History View (actual completed file size comparisons, space saved, percentage reduction)
-  - Settings & Resource Management View (Light / Balanced / Maximum modes + Windows Job Object CPU Hard Cap %)
+The dashboard hosts file import, compression goals, and export settings.
+Other pages handle the processing queue, history, and resource settings.
 """
 
 from __future__ import annotations
@@ -45,6 +32,7 @@ from pocketvideo.core.models import (
     CompatibilityMode,
     JobResultComparison,
     JobStatus,
+    MediaMetadata,
     OperationMode,
     PresetId,
     ProcessPriority,
@@ -64,9 +52,11 @@ from pocketvideo.queue.manager import (
     QueueItem, SUPPORTED_VIDEO_EXTENSIONS, discover_videos_in_folder,
 )
 from pocketvideo.ui.controller import AppController
-from pocketvideo.ui.theme import build_stylesheet, DARK_PALETTE, LIGHT_PALETTE
+from pocketvideo.ui.theme import build_stylesheet, palette
 from pocketvideo.ui.file_actions import reveal_file_in_location
-from pocketvideo.ui.icons import app_icon, decorate_main_window, assign, icon
+from pocketvideo.ui.icons import (
+    app_icon, assign, decorate_main_window, icon, line_icon, refresh_icons, set_icon_color,
+)
 
 
 if PYSIDE6_AVAILABLE:
@@ -103,116 +93,154 @@ if PYSIDE6_AVAILABLE:
             self.setCurrentIndex(index if index >= 0 else 0)
 
     class DragDropVideoZone(QtWidgets.QFrame):
-        """Large drag-and-drop area accepting multiple video files or folders."""
+        """The entire import card accepts local files and folders."""
         files_dropped = Signal(list)
 
-        def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
-            super().__init__(parent)
-            self.setObjectName("DropZoneFrame")
+        def __init__(self) -> None:
+            super().__init__()
+            self.setObjectName("DashboardCard")
             self.setAcceptDrops(True)
-            self.setMinimumHeight(116)
 
-            layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(16, 10, 16, 10)
-            layout.setSpacing(8)
-            layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.layout_box = QtWidgets.QVBoxLayout(self)
+            self.layout_box.setContentsMargins(18, 16, 18, 16)
+            self.layout_box.setSpacing(8)
 
-            self.title_label = QtWidgets.QLabel()
-            self.title_label.setObjectName("HeadingLabel")
-            self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            self.subtitle_label = QtWidgets.QLabel()
-            self.subtitle_label.setObjectName("SubheadingLabel")
-            self.subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-
-            # Use a 2x2 button grid so long Thai labels do not force the entire
-            # dashboard to scroll horizontally on 1366px laptops.
-            btn_row = QtWidgets.QGridLayout()
-            btn_row.setHorizontalSpacing(10)
-            btn_row.setVerticalSpacing(6)
+            header = QtWidgets.QHBoxLayout()
+            header.setSpacing(6)
+            self.summary_label = QtWidgets.QLabel()
+            self.summary_label.setObjectName("FileListTitle")
+            self.summary_label.setWordWrap(True)
+            header.addWidget(self.summary_label, 1)
             self.btn_add_files = QtWidgets.QPushButton()
             self.btn_add_folder = QtWidgets.QPushButton()
             self.btn_clear = QtWidgets.QPushButton()
+            self.btn_clear.setObjectName("DashboardGhost")
+            for button in (self.btn_add_files, self.btn_add_folder, self.btn_clear):
+                header.addWidget(button)
+            self.layout_box.addLayout(header)
+
+            self.empty_state = QtWidgets.QFrame()
+            self.empty_state.setObjectName("DropZoneFrame")
+            empty = QtWidgets.QVBoxLayout(self.empty_state)
+            empty.setContentsMargins(12, 12, 12, 12)
+            empty.setSpacing(6)
+            empty.addStretch()
+            self.title_label = QtWidgets.QLabel()
+            self.title_label.setObjectName("HeadingLabel")
+            self.subtitle_label = QtWidgets.QLabel()
+            self.subtitle_label.setObjectName("SubheadingLabel")
+            for label in (self.title_label, self.subtitle_label):
+                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                label.setWordWrap(True)
+                empty.addWidget(label)
+            empty.addStretch()
+
+            self.drop_strip = QtWidgets.QLabel()
+            self.drop_strip.setObjectName("DashboardDropStrip")
+            self.drop_strip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.drop_strip.setMinimumHeight(44)
             self.btn_inspect = QtWidgets.QPushButton()
 
-            btn_row.addWidget(self.btn_add_files, 0, 0)
-            btn_row.addWidget(self.btn_add_folder, 0, 1)
-            btn_row.addWidget(self.btn_inspect, 1, 0)
-            btn_row.addWidget(self.btn_clear, 1, 1)
-            btn_row.setColumnStretch(0, 1)
-            btn_row.setColumnStretch(1, 1)
-
-            layout.addWidget(self.title_label)
-            layout.addWidget(self.subtitle_label)
-            layout.addLayout(btn_row)
-
         def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:
-            if event.mimeData().hasUrls():
+            if any(url.isLocalFile() for url in event.mimeData().urls()):
                 event.acceptProposedAction()
             else:
                 event.ignore()
 
         def dropEvent(self, event: QtGui.QDropEvent) -> None:
-            paths: list[str] = []
-            for url in event.mimeData().urls():
-                local = url.toLocalFile()
-                if local:
-                    paths.append(local)
+            paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
             if paths:
                 self.files_dropped.emit(paths)
-            event.acceptProposedAction()
+                event.acceptProposedAction()
+            else:
+                event.ignore()
 
-    class PresetCardWidget(QtWidgets.QFrame):
-        """Selectable card representing one of the 5 compression presets (Presets A-E)."""
-        clicked = Signal(object)
+    class PresetRow(QtWidgets.QFrame):
+        """An exclusive keyboard-accessible choice with an expandable detail area."""
 
-        def __init__(
-            self,
-            preset_id: PresetId,
-            parent: Optional[QtWidgets.QWidget] = None,
-        ) -> None:
-            super().__init__(parent)
-            self.preset_id = preset_id
-            self.setObjectName("PresetCard")
-            self.setCursor(QtGui.QCursor(Qt.CursorShape.PointingHandCursor))
-            self.setMinimumWidth(185)
-            self.setMinimumHeight(150)
-
+        def __init__(self) -> None:
+            super().__init__()
+            self.setObjectName("PresetRow")
             layout = QtWidgets.QVBoxLayout(self)
-            layout.setContentsMargins(14, 12, 14, 12)
-            layout.setSpacing(6)
-
-            top_row = QtWidgets.QHBoxLayout()
-            self.badge_label = QtWidgets.QLabel()
-            self.badge_label.setObjectName("BadgeLabel")
-            top_row.addWidget(self.badge_label)
-            top_row.addStretch(1)
-
+            layout.setContentsMargins(1, 1, 1, 1)
+            layout.setSpacing(0)
+            self.button = QtWidgets.QPushButton()
+            self.button.setObjectName("PresetChoice")
+            self.button.setCheckable(True)
+            self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+            row = QtWidgets.QHBoxLayout(self.button)
+            row.setContentsMargins(11, 0, 11, 0)
+            row.setSpacing(5)
             self.title_label = QtWidgets.QLabel()
-            self.title_label.setStyleSheet("font-size: 15px; font-weight: 700;")
-            self.subtitle_label = QtWidgets.QLabel()
-            self.subtitle_label.setObjectName("MutedLabel")
+            self.title_label.setObjectName("PresetTitle")
+            self.badge_label = QtWidgets.QLabel()
+            self.badge_label.setObjectName("PresetRecommendation")
+            self.outcome_label = QtWidgets.QLabel()
+            self.outcome_label.setObjectName("DashboardCaption")
+            for label in (self.title_label, self.badge_label, self.outcome_label):
+                label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            row.addWidget(self.title_label)
+            row.addWidget(self.badge_label)
+            row.addStretch()
+            row.addWidget(self.outcome_label)
+            layout.addWidget(self.button)
 
-            self.desc_label = QtWidgets.QLabel()
-            self.desc_label.setWordWrap(True)
-            self.desc_label.setObjectName("SubheadingLabel")
-
-            layout.addLayout(top_row)
-            layout.addWidget(self.title_label)
-            layout.addWidget(self.subtitle_label)
-            layout.addWidget(self.desc_label, 1)
+            self.details = QtWidgets.QWidget()
+            self.details_layout = QtWidgets.QVBoxLayout(self.details)
+            self.details_layout.setContentsMargins(11, 0, 11, 7)
+            self.details_layout.setSpacing(5)
+            self.hint_label = QtWidgets.QLabel()
+            self.hint_label.setObjectName("DashboardCaption")
+            self.details_layout.addWidget(self.hint_label)
+            layout.addWidget(self.details)
 
         def set_selected(self, selected: bool) -> None:
-            self.setProperty("selected", "true" if selected else "false")
-            self.style().unpolish(self)
-            self.style().polish(self)
-            self.update()
+            self.button.setChecked(selected)
+            self.details.setVisible(selected)
+            if self.property("selected") != selected:
+                self.setProperty("selected", selected)
+                self.style().unpolish(self)
+                self.style().polish(self)
+                self.update()
 
-        def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:
-            if event.button() == Qt.MouseButton.LeftButton:
-                self.clicked.emit(self.preset_id)
-            super().mousePressEvent(event)
+    class FileRowText(QtWidgets.QWidget):
+        """Two text lines with native filename elision and full tooltips."""
+
+        def __init__(self, *, align_right: bool = False) -> None:
+            super().__init__()
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            layout = QtWidgets.QVBoxLayout(self)
+            layout.setContentsMargins(8, 0, 4, 0)
+            layout.setSpacing(1)
+            layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+            self.name_label = QtWidgets.QLabel()
+            self.name_label.setObjectName("FileRowTitle")
+            self.meta_label = QtWidgets.QLabel()
+            self.meta_label.setObjectName("DashboardCaption")
+            for label in (self.name_label, self.meta_label):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setMinimumWidth(0)
+                label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
+                if align_right:
+                    label.setAlignment(Qt.AlignmentFlag.AlignRight)
+                layout.addWidget(label)
+
+        def set_lines(self, name: str, meta: str) -> None:
+            self.name_label.setToolTip(name)
+            self.meta_label.setToolTip(meta)
+            self._elide_lines()
+
+        def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+            super().resizeEvent(event)
+            self._elide_lines()
+
+        def _elide_lines(self) -> None:
+            width = self.width() - 12
+            for label in (self.name_label, self.meta_label):
+                text = label.toolTip()
+                label.setText(label.fontMetrics().elidedText(
+                    text, Qt.TextElideMode.ElideRight, width
+                ) if width > 0 else text)
 
     class BeforeAfterCompareDialog(QtWidgets.QDialog):
         """Asynchronously generate a short sample, then compare two real videos."""
@@ -387,7 +415,7 @@ if PYSIDE6_AVAILABLE:
             self._pending_imports: list[list[str]] = []
             self._preview_semaphore = threading.Semaphore(2)
             self._thumbnail_jobs: set[str] = set()
-            self._last_import_paths: tuple[str, ...] = ()
+            self._last_import_paths: Optional[tuple[str, ...]] = None
             self._power_batch_ids: set[str] = set()
             self._power_batch_action = AfterExportAction.NONE
             self._power_prompt_pending = False
@@ -401,12 +429,12 @@ if PYSIDE6_AVAILABLE:
                 self.controller.queue_manager.on_job_completed = self._persist_and_relay_completed
 
             self.setMinimumSize(1020, 690)
-            self.preset_cards: dict[PresetId, PresetCardWidget] = {}
             self.nav_buttons: list[QtWidgets.QPushButton] = []
 
             self._theme_css_cache = {name: build_stylesheet(name) for name in ("dark", "light")}
             self._applied_theme = None
             self._build_ui()
+            set_icon_color(palette(self.controller.settings.theme).icon)
             decorate_main_window(self)
             self.apply_theme(self.controller.settings.theme)
             self.retranslate_ui()
@@ -430,13 +458,11 @@ if PYSIDE6_AVAILABLE:
             sidebar.setMinimumWidth(140)
             sidebar.setMaximumWidth(340)
             side_v = QtWidgets.QVBoxLayout(sidebar)
-            side_v.setContentsMargins(16, 20, 16, 20)
-            side_v.setSpacing(8)
+            side_v.setContentsMargins(16, 22, 16, 18)
+            side_v.setSpacing(4)
 
             self.brand_label = QtWidgets.QLabel("PocketVideo")
             self.brand_label.setObjectName("HeadingLabel")
-            self.brand_sub = QtWidgets.QLabel("Android Video Studio")
-            self.brand_sub.setObjectName("MutedLabel")
             self.brand_icon_label = QtWidgets.QLabel()
             self.brand_icon_label.setObjectName("BrandIcon")
             self.brand_icon_label.setPixmap(app_icon(56).pixmap(44, 44))
@@ -449,15 +475,16 @@ if PYSIDE6_AVAILABLE:
             brand_copy.setContentsMargins(0, 0, 0, 0)
             brand_copy.setSpacing(1)
             brand_copy.addWidget(self.brand_label)
-            brand_copy.addWidget(self.brand_sub)
             brand_row.addLayout(brand_copy, 1)
             side_v.addLayout(brand_row)
             # Visible creator credit; keep the original open-source attribution
             # in repository/licensing metadata separately.
             self.creator_credit_label = QtWidgets.QLabel("Created by Firm Impulse")
-            self.creator_credit_label.setObjectName("MutedLabel")
+            self.creator_credit_label.setObjectName("DashboardCaption")
+            self.creator_credit_label.setProperty("compact", True)
+            self.creator_credit_label.setWordWrap(True)
             self.creator_credit_label.setAccessibleName("Creator: Firm Impulse")
-            side_v.addWidget(self.creator_credit_label)
+            brand_copy.addWidget(self.creator_credit_label)
             side_v.addSpacing(14)
 
             self.btn_nav_dashboard = QtWidgets.QPushButton()
@@ -491,6 +518,7 @@ if PYSIDE6_AVAILABLE:
             self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
 
             self.theme_btn = QtWidgets.QPushButton()
+            self.theme_btn.setObjectName("GhostButton")
             self.theme_btn.clicked.connect(self._toggle_theme)
 
             side_v.addWidget(self.lang_combo)
@@ -517,203 +545,234 @@ if PYSIDE6_AVAILABLE:
             self._switch_page(0)
 
         def _build_dashboard_page(self) -> QtWidgets.QWidget:
-            scroll = QtWidgets.QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-
             page = QtWidgets.QWidget()
             page.setObjectName("DashboardPage")
-            v = QtWidgets.QVBoxLayout(page)
-            v.setContentsMargins(20, 16, 20, 16)
-            v.setSpacing(10)
+            page_layout = QtWidgets.QVBoxLayout(page)
+            page_layout.setContentsMargins(28, 20, 28, 22)
+            page_layout.setSpacing(14)
 
+            header = QtWidgets.QHBoxLayout()
             self.header_title = QtWidgets.QLabel()
-            self.header_title.setObjectName("HeadingLabel")
-            self.header_subtitle = QtWidgets.QLabel()
-            self.header_subtitle.setObjectName("SubheadingLabel")
-            v.addWidget(self.header_title)
-            # The sidebar and drop zone already explain the product; avoid
-            # stacking a second marketing sentence above the work area.
-            self.header_subtitle.hide()
+            self.header_title.setObjectName("PageTitle")
+            header.addWidget(self.header_title, 1)
+            segment = QtWidgets.QFrame()
+            segment.setObjectName("DashboardSegments")
+            segment_layout = QtWidgets.QHBoxLayout(segment)
+            segment_layout.setContentsMargins(3, 3, 3, 3)
+            segment_layout.setSpacing(2)
+            self.operation_group = QtWidgets.QButtonGroup(self)
+            self.operation_buttons = {}
+            for mode in ("compress", "convert"):
+                button = QtWidgets.QPushButton()
+                button.setObjectName("OperationSegment")
+                button.setCheckable(True)
+                button.clicked.connect(
+                    lambda _checked, mode=mode: self.operation_combo.setCurrentIndex(
+                        self.operation_combo.findData(mode)
+                    )
+                )
+                self.operation_group.addButton(button)
+                self.operation_buttons[mode] = button
+                segment_layout.addWidget(button)
+            header.addWidget(segment)
+            page_layout.addLayout(header)
 
-            # Drag and drop zone
+            columns = QtWidgets.QHBoxLayout()
+            columns.setSpacing(14)
+            page_layout.addLayout(columns, 1)
+            columns.addWidget(self._build_file_card(), 1)
+
+            settings = QtWidgets.QFrame()
+            settings.setObjectName("DashboardCard")
+            settings.setFixedWidth(400)
+            panel = QtWidgets.QVBoxLayout(settings)
+            panel.setContentsMargins(18, 16, 18, 16)
+            panel.setSpacing(6)
+            columns.addWidget(settings)
+
+            # Goal choices share the same state used to build encoding jobs.
+            self.preset_section_label = QtWidgets.QLabel()
+            self.preset_section_label.setObjectName("DashboardCaption")
+            panel.addWidget(self.preset_section_label)
+            self.preset_group = QtWidgets.QButtonGroup(self)
+            self.preset_rows: dict[PresetId, PresetRow] = {}
+            for pid in (
+                PresetId.BEST_BALANCE, PresetId.MAX_SPACE_SAVING, PresetId.BEST_QUALITY,
+                PresetId.FASTEST, PresetId.CUSTOM_SIZE,
+            ):
+                row = PresetRow()
+                self.preset_group.addButton(row.button)
+                row.button.clicked.connect(lambda _checked, pid=pid: self._on_preset_selected(pid))
+                self.preset_rows[pid] = row
+                panel.addWidget(row)
+
+            self.chk_max_two_pass = QtWidgets.QCheckBox()
+            self.chk_max_two_pass.setChecked(self.controller.advanced_options.max_saving_two_pass)
+            self.chk_max_two_pass.toggled.connect(self._sync_advanced_options)
+            self.preset_rows[PresetId.MAX_SPACE_SAVING].details_layout.addWidget(self.chk_max_two_pass)
+
+            self.target_size_frame = QtWidgets.QWidget()
+            target_layout = QtWidgets.QHBoxLayout(self.target_size_frame)
+            target_layout.setContentsMargins(0, 0, 0, 0)
+            target_layout.setSpacing(6)
+            self.target_size_spin = WheelSafeDoubleSpinBox()
+            self.target_size_spin.setRange(1.0, 50_000.0)
+            self.target_size_spin.setLocale(QtCore.QLocale("en_US"))
+            self.target_size_spin.setValue(self.controller.target_size_mb)
+            self.target_size_spin.setMaximumWidth(110)
+            self.target_size_spin.valueChanged.connect(self._on_target_size_changed)
+            self.target_unit_combo = WheelSafeComboBox()
+            self.target_unit_combo.addItems(["MB", "GB"])
+            self.target_unit_combo.currentIndexChanged.connect(self._on_target_size_changed)
+            target_layout.addWidget(self.target_size_spin)
+            target_layout.addWidget(self.target_unit_combo)
+            target_layout.addStretch(1)
+            self.preset_rows[PresetId.CUSTOM_SIZE].details_layout.addWidget(self.target_size_frame)
+
+            panel.addSpacing(10)
+            self.lbl_compat = QtWidgets.QLabel()
+            self.lbl_compat.setObjectName("DashboardCaption")
+            panel.addWidget(self.lbl_compat)
+            chips = QtWidgets.QHBoxLayout()
+            chips.setSpacing(8)
+            self.compat_group = QtWidgets.QButtonGroup(self)
+            self.compat_buttons = {}
+            for mode in CompatibilityMode:
+                button = QtWidgets.QPushButton()
+                button.setObjectName("CompatibilityChip")
+                button.setCheckable(True)
+                button.setChecked(mode == self.controller.compatibility_mode)
+                button.clicked.connect(lambda _checked, mode=mode: self._on_compat_changed(mode))
+                self.compat_group.addButton(button)
+                self.compat_buttons[mode] = button
+                chips.addWidget(button)
+            chips.addStretch(1)
+            panel.addLayout(chips)
+
+            panel.addSpacing(8)
+            self.lbl_out_dir = QtWidgets.QLabel()
+            self.lbl_out_dir.setObjectName("DashboardCaption")
+            panel.addWidget(self.lbl_out_dir)
+            self.out_dir_edit = QtWidgets.QLineEdit(str(self.controller.output_dir))
+            self.out_dir_edit.setObjectName("DashboardPath")
+            self.out_dir_edit.setCursorPosition(len(self.out_dir_edit.text()))
+            self.out_dir_edit.setToolTip(self.out_dir_edit.text())
+            self.out_dir_edit.textChanged.connect(self.out_dir_edit.setToolTip)
+            self.out_dir_edit.editingFinished.connect(self._sync_current_output_directory)
+            self.btn_browse_out = QtWidgets.QPushButton()
+            self.btn_browse_out.clicked.connect(self._browse_output_dir)
+            folder = QtWidgets.QHBoxLayout()
+            folder.setSpacing(8)
+            folder.addWidget(self.out_dir_edit, 1)
+            folder.addWidget(self.btn_browse_out)
+            panel.addLayout(folder)
+            self.btn_save_out_default = QtWidgets.QPushButton()
+            self.btn_save_out_default.setObjectName("DashboardGhost")
+            self.btn_save_out_default.clicked.connect(self._save_default_folder)
+            panel.addWidget(self.btn_save_out_default, 0, Qt.AlignmentFlag.AlignLeft)
+
+            panel.addStretch(1)
+            estimate = QtWidgets.QHBoxLayout()
+            self.batch_estimate_title = QtWidgets.QLabel()
+            self.batch_estimate_title.setObjectName("DashboardCaption")
+            self.batch_estimate_label = QtWidgets.QLabel("—")
+            self.batch_estimate_label.setObjectName("FileListTitle")
+            estimate.addWidget(self.batch_estimate_title)
+            estimate.addStretch(1)
+            estimate.addWidget(self.batch_estimate_label)
+            panel.addLayout(estimate)
+            self.encoding_details_label = QtWidgets.QLabel()
+            self.encoding_details_label.setObjectName("DashboardCaption")
+            panel.addWidget(self.encoding_details_label)
+
+            self.btn_start_compress = QtWidgets.QPushButton()
+            self.btn_start_compress.setObjectName("PrimaryStartButton")
+            self.btn_start_compress.clicked.connect(self._start_compression_batch)
+            panel.addWidget(self.btn_start_compress)
+
+            self.btn_toggle_export_options = QtWidgets.QPushButton()
+            self.btn_toggle_export_options.setObjectName("DashboardGhost")
+            self.btn_toggle_export_options.setCheckable(True)
+            panel.addWidget(self.btn_toggle_export_options)
+
+            self._build_dashboard_options()
+            self._on_preset_selected(self.controller.active_preset)
+            return page
+
+        def _build_file_card(self) -> DragDropVideoZone:
             self.drop_zone = DragDropVideoZone()
             self.drop_zone.files_dropped.connect(self._on_paths_dropped)
             self.drop_zone.btn_add_files.clicked.connect(self._prompt_add_files)
             self.drop_zone.btn_add_folder.clicked.connect(self._prompt_add_folder)
             self.drop_zone.btn_clear.clicked.connect(self._clear_files)
             self.drop_zone.btn_inspect.clicked.connect(self._open_compare_dialog)
-            v.addWidget(self.drop_zone)
+            self.file_summary_label = self.drop_zone.summary_label
+            layout = self.drop_zone.layout_box
 
-            # File inspection summary & warnings banner
-            self.file_summary_label = QtWidgets.QLabel()
-            self.file_summary_label.setObjectName("SubheadingLabel")
-            self.file_summary_label.setWordWrap(True)
-            v.addWidget(self.file_summary_label)
-
-            # The imported-file list is separate from the job queue. Removing an entry here
-            # never deletes its original file or cancels an already queued job.
-            self.file_table_title = QtWidgets.QLabel()
-            self.file_table_title.setObjectName("HeadingLabel")
-            v.addWidget(self.file_table_title)
             self.file_table = QtWidgets.QTableWidget(0, 4)
+            self.file_table.setObjectName("ImportedFileList")
+            self.file_table.setAcceptDrops(False)
+            self.file_table.viewport().setAcceptDrops(False)
             self.file_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
             self.file_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-            self.file_table.verticalHeader().setVisible(False)
+            self.file_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+            self.file_table.setShowGrid(False)
+            self.file_table.verticalHeader().hide()
+            self.file_table.horizontalHeader().hide()
             self.file_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeMode.Stretch)
-            self.file_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Fixed)
-            self.file_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeMode.Fixed)
-            self.file_table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Fixed)
-            self.file_table.setColumnWidth(0, 82)
-            self.file_table.setColumnWidth(2, 215)
-            self.file_table.setColumnWidth(3, 146)
-            self.file_table.setMinimumHeight(140)
-            self.file_table.setMaximumHeight(225)
-            self.file_table.setIconSize(QtCore.QSize(74, 44))
+            for column, width in ((0, 72), (2, 112), (3, 64)):
+                self.file_table.horizontalHeader().setSectionResizeMode(column, QtWidgets.QHeaderView.ResizeMode.Fixed)
+                self.file_table.setColumnWidth(column, width)
             self.file_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.file_table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
             self.file_table.cellDoubleClicked.connect(self._preview_input_row)
-            v.addWidget(self.file_table)
-            self.file_table_title.setVisible(False)
-            self.file_table.setVisible(False)
+            layout.addWidget(self.drop_zone.empty_state, 1)
+            layout.addWidget(self.file_table, 1)
 
             self.warning_banner = QtWidgets.QLabel()
             self.warning_banner.setObjectName("WarningBanner")
             self.warning_banner.setWordWrap(True)
-            self.warning_banner.setVisible(False)
-            v.addWidget(self.warning_banner)
+            self.warning_banner.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            self.warning_scroll = QtWidgets.QScrollArea()
+            self.warning_scroll.setObjectName("DashboardWarnings")
+            self.warning_scroll.setWidgetResizable(True)
+            self.warning_scroll.setMaximumHeight(92)
+            self.warning_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.warning_scroll.setWidget(self.warning_banner)
+            self.warning_scroll.hide()
+            layout.addWidget(self.warning_scroll)
+            layout.addWidget(self.drop_zone.drop_strip)
+            return self.drop_zone
 
-            # 5 Compression Preset Cards
-            self.preset_section_label = QtWidgets.QLabel()
-            self.preset_section_label.setObjectName("HeadingLabel")
-            self.preset_disclaimer_label = QtWidgets.QLabel()
-            self.preset_disclaimer_label.setObjectName("MutedLabel")
-            v.addWidget(self.preset_section_label)
-            self.preset_disclaimer_label.hide()
-
-            cards_row = QtWidgets.QHBoxLayout()
-            cards_row.setSpacing(12)
-            for pid in PresetId:
-                card = PresetCardWidget(pid)
-                card.clicked.connect(self._on_preset_selected)
-                self.preset_cards[pid] = card
-                cards_row.addWidget(card, 1)
-
-
-            self.preset_cards_widget = QtWidgets.QWidget()
-            self.preset_cards_widget.setLayout(cards_row)
-            self.preset_cards_scroll = QtWidgets.QScrollArea()
-            self.preset_cards_scroll.setWidgetResizable(False)
-            self.preset_cards_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            self.preset_cards_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.preset_cards_scroll.setMinimumHeight(210)
-            self.preset_cards_scroll.setWidget(self.preset_cards_widget)
-
-            # Interactive comparison table: a compact alternative to the existing cards.
-            self.preset_comparison_title = QtWidgets.QLabel()
-            self.preset_comparison_title.setObjectName("HeadingLabel")
-            self.preset_comparison_title.hide()
-            self.preset_table = QtWidgets.QTableWidget(len(PresetId), 4)
-            self.preset_table.verticalHeader().setVisible(False)
-            self.preset_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-            self.preset_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-            self.preset_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
-            self.preset_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
-            self.preset_table.setMinimumHeight(180)
-            self.preset_table.setMaximumHeight(225)
-            self.preset_table.cellClicked.connect(
-                lambda row, _col: self._on_preset_selected(list(PresetId)[row])
-            )
-
-            # Show only one presentation at a time: the short comparison table
-            # is the default, with all five original preset cards a tab away.
-            self.preset_tabs = QtWidgets.QTabWidget()
-            self.preset_tabs.addTab(self.preset_table, "")
-
-            self.preset_tabs.addTab(self.preset_cards_scroll, "")
-            v.addWidget(self.preset_tabs)
-            prefs_row = QtWidgets.QHBoxLayout()
-            self.pref_quality = QtWidgets.QCheckBox()
-            self.pref_size = QtWidgets.QCheckBox()
-            self.pref_speed = QtWidgets.QCheckBox()
-            for p in (self.pref_quality, self.pref_size, self.pref_speed):
-                prefs_row.addWidget(p)
-                p.toggled.connect(self._on_preferences_changed)
-            prefs_row.addStretch(1)
-            v.addLayout(prefs_row)
-            self.preference_message = QtWidgets.QLabel()
-            self.preference_message.setObjectName("MutedLabel")
-            self.preference_message.setWordWrap(True)
-            v.addWidget(self.preference_message)
-            self.preference_message.setVisible(False)
-            self.encoding_details_label = QtWidgets.QLabel()
-            self.encoding_details_label.setObjectName("SubheadingLabel")
-            self.encoding_details_label.setWordWrap(True)
-            v.addWidget(self.encoding_details_label)
-            self.chk_max_two_pass = QtWidgets.QCheckBox()
-            self.chk_max_two_pass.setChecked(self.controller.advanced_options.max_saving_two_pass)
-            self.chk_max_two_pass.toggled.connect(self._sync_advanced_options)
-            self.chk_max_two_pass.toggled.connect(self._refresh_encoding_details)
-            v.addWidget(self.chk_max_two_pass)
-
-            # Custom Target Size Bar (Preset E)
-            self.target_size_frame = QtWidgets.QFrame()
-            self.target_size_frame.setObjectName("CardFrame")
-            ts_row = QtWidgets.QHBoxLayout(self.target_size_frame)
-            self.target_size_label = QtWidgets.QLabel()
-            self.target_size_spin = WheelSafeDoubleSpinBox()
-            self.target_size_spin.setRange(1.0, 50_000.0)
-            self.target_size_spin.setValue(self.controller.target_size_mb)
-            self.target_size_spin.valueChanged.connect(self._on_target_size_changed)
-            self.target_unit_combo = WheelSafeComboBox()
-            self.target_unit_combo.addItems(["MB", "GB"])
-            self.target_unit_combo.currentIndexChanged.connect(self._on_target_size_changed)
-            self.target_plan_status = QtWidgets.QLabel()
-            self.target_plan_status.setObjectName("SubheadingLabel")
-            self.target_plan_status.setWordWrap(True)
-
-            ts_row.addWidget(self.target_size_label)
-            ts_row.addWidget(self.target_size_spin)
-            ts_row.addWidget(self.target_unit_combo)
-            ts_row.addWidget(self.target_plan_status, 1)
-            v.addWidget(self.target_size_frame)
-
-            # Output Format, Compatibility Mode, Destination Folder, and Start Button
-            bottom_card = QtWidgets.QFrame()
-            bottom_card.setObjectName("CardFrame")
-            b_layout = QtWidgets.QGridLayout(bottom_card)
-            b_layout.setContentsMargins(16, 14, 16, 14)
-            b_layout.setSpacing(12)
-
-            self.lbl_compat = QtWidgets.QLabel()
-            self.compat_combo = WheelSafeComboBox()
-            self.compat_combo.addItem("", CompatibilityMode.MODERN_ANDROID.value)
-            self.compat_combo.addItem("", CompatibilityMode.MAX_COMPATIBILITY.value)
-            self.compat_combo.currentIndexChanged.connect(self._on_compat_changed)
-
-            self.lbl_format = QtWidgets.QLabel()
-            self.format_combo = WheelSafeComboBox()
-            for fmt in ["mp4", "mkv", "mov", "webm", "avi"]:
-                self.format_combo.addItem(fmt.upper(), fmt)
-            self.format_combo.currentIndexChanged.connect(self._on_format_changed)
-
+        def _build_dashboard_options(self) -> None:
+            self.advanced_dialog = QtWidgets.QDialog(self)
+            self.advanced_dialog.setObjectName("DashboardOptions")
+            self.advanced_dialog.resize(760, 600)
+            outer = QtWidgets.QVBoxLayout(self.advanced_dialog)
+            outer.setContentsMargins(20, 18, 20, 16)
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            options_page = QtWidgets.QWidget()
+            options = QtWidgets.QVBoxLayout(options_page)
+            options.setContentsMargins(0, 0, 8, 0)
+            options.setSpacing(8)
+            scroll.setWidget(options_page)
+            outer.addWidget(scroll, 1)
 
             self.operation_label = QtWidgets.QLabel()
             self.operation_combo = WheelSafeComboBox()
-            self.operation_combo.addItem("", "compress")
-            self.operation_combo.addItem("", "convert")
-            self.operation_combo.addItem("", "both")
-            self.operation_combo.currentIndexChanged.connect(self._on_operation_changed)
+            for mode in ("compress", "convert", "both"):
+                self.operation_combo.addItem("", mode)
 
-            self.lbl_out_dir = QtWidgets.QLabel()
-            self.out_dir_edit = QtWidgets.QLineEdit(str(self.controller.output_dir))
-            self.btn_browse_out = QtWidgets.QPushButton()
+            self.lbl_format = QtWidgets.QLabel()
+            self.format_combo = WheelSafeComboBox()
+            for fmt in ("mp4", "mkv", "mov", "webm", "avi"):
+                self.format_combo.addItem(fmt.upper(), fmt)
+            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(self.controller.target_container)))
 
-            self.btn_browse_out.clicked.connect(self._browse_output_dir)
-            self.btn_save_out_default = QtWidgets.QPushButton()
-            self.btn_save_out_default.clicked.connect(self._save_default_folder)
-            self.out_dir_edit.editingFinished.connect(self._sync_current_output_directory)
-
-
+            self.export_heading = QtWidgets.QLabel()
+            self.export_heading.setObjectName("HeadingLabel")
+            options.addWidget(self.export_heading)
             # Independent still-image format/quality controls work in mixed
             # batches without changing the selected VIDEO preset.
             self.lbl_image_format = QtWidgets.QLabel()
@@ -736,6 +795,7 @@ if PYSIDE6_AVAILABLE:
             self.lbl_image_quality = QtWidgets.QLabel()
             self.image_quality_spin = WheelSafeSpinBox()
             self.image_quality_spin.setRange(1, 100)
+            self.image_quality_spin.setLocale(QtCore.QLocale("en_US"))
             self.image_quality_spin.setValue(self.controller.image_quality)
             self.image_quality_spin.valueChanged.connect(self._on_output_preferences_changed)
 
@@ -770,70 +830,56 @@ if PYSIDE6_AVAILABLE:
                     self.after_action_combo.model().item(idx).setEnabled(False)
             self.after_action_combo.currentIndexChanged.connect(self._on_output_preferences_changed)
 
-            self.btn_start_compress = QtWidgets.QPushButton()
-            self.btn_start_compress.setObjectName("PrimaryStartButton")
-            self.btn_start_compress.clicked.connect(self._start_compression_batch)
-
-
-            # Keep the always-needed controls and start button in a small card.
-            # Image profiles, suffix, overwrite and power actions are opt-in
-            # progressive disclosure, not a form users must scroll through.
-            b_layout.addWidget(self.operation_label, 0, 0)
-            b_layout.addWidget(self.operation_combo, 0, 1, 1, 3)
-            b_layout.addWidget(self.lbl_compat, 1, 0)
-            b_layout.addWidget(self.compat_combo, 1, 1)
-            b_layout.addWidget(self.lbl_format, 1, 2)
-            b_layout.addWidget(self.format_combo, 1, 3)
-            b_layout.addWidget(self.lbl_out_dir, 2, 0)
-            b_layout.addWidget(self.out_dir_edit, 2, 1, 1, 2)
-            b_layout.addWidget(self.btn_browse_out, 2, 3)
-            b_layout.addWidget(self.btn_save_out_default, 3, 1, 1, 3)
-            b_layout.addWidget(self.btn_start_compress, 4, 0, 1, 4)
-
-            self.btn_toggle_export_options = QtWidgets.QPushButton()
-            self.btn_toggle_export_options.setCheckable(True)
             self.export_options = QtWidgets.QFrame()
             self.export_options.setObjectName("CardFrame")
-            options_layout = QtWidgets.QGridLayout(self.export_options)
-            options_layout.setContentsMargins(16, 12, 16, 12)
-            options_layout.setHorizontalSpacing(12)
-            options_layout.setVerticalSpacing(10)
-            options_layout.addWidget(self.lbl_image_format, 0, 0)
-            options_layout.addWidget(self.image_format_combo, 0, 1)
-            options_layout.addWidget(self.lbl_image_preset, 0, 2)
-            options_layout.addWidget(self.image_preset_combo, 0, 3)
-            options_layout.addWidget(self.lbl_image_quality, 1, 0)
-            options_layout.addWidget(self.image_quality_spin, 1, 1)
-            options_layout.addWidget(self.lbl_suffix, 2, 0)
-            options_layout.addWidget(self.suffix_edit, 2, 1)
-            options_layout.addWidget(self.lbl_collision, 2, 2)
-            options_layout.addWidget(self.output_policy_combo, 2, 3)
-            options_layout.addWidget(self.skip_larger_check, 3, 0, 1, 4)
-            options_layout.addWidget(self.lbl_after, 4, 0)
-            options_layout.addWidget(self.after_action_combo, 4, 1, 1, 3)
-            self.export_options.setVisible(False)
-            self.btn_toggle_export_options.toggled.connect(self.export_options.setVisible)
-            self.btn_toggle_export_options.toggled.connect(
-                lambda _checked: self._refresh_export_toggle_caption()
-            )
-            v.addWidget(bottom_card)
-            v.addWidget(self.btn_toggle_export_options)
-            v.addWidget(self.export_options)
+            grid = QtWidgets.QGridLayout(self.export_options)
+            grid.setContentsMargins(16, 12, 16, 12)
+            grid.setHorizontalSpacing(12)
+            grid.setVerticalSpacing(8)
+            grid.addWidget(self.operation_label, 0, 0)
+            grid.addWidget(self.operation_combo, 0, 1)
+            grid.addWidget(self.lbl_format, 0, 2)
+            grid.addWidget(self.format_combo, 0, 3)
+            grid.addWidget(self.lbl_image_format, 1, 0)
+            grid.addWidget(self.image_format_combo, 1, 1)
+            grid.addWidget(self.lbl_image_preset, 1, 2)
+            grid.addWidget(self.image_preset_combo, 1, 3)
+            grid.addWidget(self.lbl_image_quality, 2, 0)
+            grid.addWidget(self.image_quality_spin, 2, 1)
+            grid.addWidget(self.lbl_suffix, 3, 0)
+            grid.addWidget(self.suffix_edit, 3, 1)
+            grid.addWidget(self.lbl_collision, 3, 2)
+            grid.addWidget(self.output_policy_combo, 3, 3)
+            grid.addWidget(self.skip_larger_check, 4, 0, 1, 4)
+            grid.addWidget(self.lbl_after, 5, 0)
+            grid.addWidget(self.after_action_combo, 5, 1, 1, 3)
+            options.addWidget(self.export_options)
+            self.export_options.hide()
 
-            # Expandable Advanced Settings Panel
-            self.btn_toggle_advanced = QtWidgets.QPushButton()
-            self.btn_toggle_advanced.setCheckable(True)
-            self.btn_toggle_advanced.toggled.connect(self._toggle_advanced_panel)
-            v.addWidget(self.btn_toggle_advanced)
-
+            self.encoder_heading = QtWidgets.QLabel()
+            self.encoder_heading.setObjectName("HeadingLabel")
+            options.addWidget(self.encoder_heading)
             self.advanced_panel = self._build_advanced_panel()
-            self.advanced_panel.setVisible(False)
-            v.addWidget(self.advanced_panel)
+            options.addWidget(self.advanced_panel)
+            self.target_plan_status = QtWidgets.QLabel()
+            self.target_plan_status.setObjectName("SubheadingLabel")
+            self.target_plan_status.setWordWrap(True)
+            options.addWidget(self.target_plan_status)
+            options.addStretch(1)
 
-            v.addStretch(1)
-            scroll.setWidget(page)
-            self._on_preset_selected(self.controller.active_preset)
-            return scroll
+            sample_actions = QtWidgets.QHBoxLayout()
+            sample_actions.addWidget(self.drop_zone.btn_inspect)
+            sample_actions.addStretch(1)
+            self.btn_close_advanced = QtWidgets.QPushButton()
+            self.btn_close_advanced.clicked.connect(self.advanced_dialog.accept)
+            sample_actions.addWidget(self.btn_close_advanced)
+            outer.addLayout(sample_actions)
+
+            self.btn_toggle_advanced = self.btn_toggle_export_options
+            self.btn_toggle_export_options.toggled.connect(self._toggle_advanced_panel)
+            self.advanced_dialog.finished.connect(self._advanced_dialog_finished)
+            self.operation_combo.currentIndexChanged.connect(self._on_operation_changed)
+            self.format_combo.currentIndexChanged.connect(self._on_format_changed)
 
         def _build_advanced_panel(self) -> QtWidgets.QFrame:
             frame = QtWidgets.QFrame()
@@ -842,7 +888,7 @@ if PYSIDE6_AVAILABLE:
             grid.setContentsMargins(16, 14, 16, 14)
             grid.setSpacing(10)
 
-            self.chk_adv_override = QtWidgets.QCheckBox("Enable Manual Encoder Overrides")
+            self.chk_adv_override = QtWidgets.QCheckBox()
             self.chk_adv_override.toggled.connect(self._sync_advanced_options)
 
             self.adv_encoder_combo = WheelSafeComboBox()
@@ -850,11 +896,12 @@ if PYSIDE6_AVAILABLE:
                         "hevc_nvenc", "h264_nvenc", "hevc_qsv", "h264_qsv",
                         "hevc_amf", "h264_amf", "hevc_videotoolbox",
                         "h264_videotoolbox"]:
-                self.adv_encoder_combo.addItem(enc or "Auto (Preset Default)", enc)
+                self.adv_encoder_combo.addItem(enc, enc)
             self.adv_encoder_combo.currentIndexChanged.connect(self._sync_advanced_options)
 
             self.adv_crf_spin = WheelSafeSpinBox()
             self.adv_crf_spin.setRange(0, 51)
+            self.adv_crf_spin.setLocale(QtCore.QLocale("en_US"))
             self.adv_crf_spin.setValue(24)
             self.adv_crf_spin.valueChanged.connect(self._sync_advanced_options)
 
@@ -870,14 +917,18 @@ if PYSIDE6_AVAILABLE:
             self.adv_audio_combo.currentIndexChanged.connect(self._sync_advanced_options)
 
             grid.addWidget(self.chk_adv_override, 0, 0, 1, 4)
-            grid.addWidget(QtWidgets.QLabel("Encoder:"), 1, 0)
-            grid.addWidget(self.adv_encoder_combo, 1, 1)
-            grid.addWidget(QtWidgets.QLabel("CRF (0-51):"), 1, 2)
-            grid.addWidget(self.adv_crf_spin, 1, 3)
-            grid.addWidget(QtWidgets.QLabel("Speed Preset:"), 2, 0)
-            grid.addWidget(self.adv_preset_combo, 2, 1)
-            grid.addWidget(QtWidgets.QLabel("Audio Codec:"), 2, 2)
-            grid.addWidget(self.adv_audio_combo, 2, 3)
+            self.advanced_labels = {}
+            for key, control, row, col in (
+                ("dashboard_encoder_field", self.adv_encoder_combo, 1, 0),
+                ("dashboard_crf", self.adv_crf_spin, 1, 2),
+                ("dashboard_speed", self.adv_preset_combo, 2, 0),
+                ("dashboard_audio_codec", self.adv_audio_combo, 2, 2),
+            ):
+                label = QtWidgets.QLabel()
+                label.setBuddy(control)
+                self.advanced_labels[key] = label
+                grid.addWidget(label, row, col)
+                grid.addWidget(control, row, col + 1)
             return frame
 
         def _build_convert_page(self) -> QtWidgets.QWidget:
@@ -928,16 +979,14 @@ if PYSIDE6_AVAILABLE:
             v.setSpacing(12)
 
             self.queue_title = QtWidgets.QLabel()
-            self.queue_title.setObjectName("HeadingLabel")
+            self.queue_title.setObjectName("PageTitle")
             v.addWidget(self.queue_title)
 
             self.overall_progress_bar = QtWidgets.QProgressBar()
             self.overall_progress_bar.setRange(0, 100)
+            self.overall_progress_bar.setTextVisible(False)
+            self.overall_progress_bar.setFixedHeight(6)
             v.addWidget(self.overall_progress_bar)
-
-            ctrl_row = QtWidgets.QGridLayout()
-            ctrl_row.setHorizontalSpacing(8)
-            ctrl_row.setVerticalSpacing(8)
             self.btn_pause_job = QtWidgets.QPushButton()
             self.btn_resume_job = QtWidgets.QPushButton()
             self.btn_cancel_job = QtWidgets.QPushButton()
@@ -954,24 +1003,31 @@ if PYSIDE6_AVAILABLE:
             self.btn_cancel_all.clicked.connect(self._cancel_all_jobs)
             self.btn_retry_failed.clicked.connect(self._retry_failed_jobs)
 
-            for idx, b in enumerate((
-                self.btn_pause_job,
-                self.btn_resume_job,
-                self.btn_cancel_job,
-                self.btn_cancel_all,
-                self.btn_retry_failed,
-            )):
-                ctrl_row.addWidget(b, idx // 3, idx % 3)
+            # Row 1: per-job controls (compact, left) + column picker (right).
+            # Row 2: bulk actions as quiet ghost buttons, so the page is not a
+            # wall of equal-weight buttons.
+            job_row = QtWidgets.QHBoxLayout()
+            job_row.setSpacing(8)
+            for b in (self.btn_pause_job, self.btn_resume_job, self.btn_cancel_job):
+                job_row.addWidget(b)
+            job_row.addStretch(1)
             self.queue_columns_btn = QtWidgets.QToolButton()
             self.queue_columns_btn.setPopupMode(
                 QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
             )
             self.queue_columns_menu = QtWidgets.QMenu(self.queue_columns_btn)
             self.queue_columns_btn.setMenu(self.queue_columns_menu)
-            ctrl_row.addWidget(self.queue_columns_btn, 1, 2)
-            ctrl_row.addWidget(self.btn_clear_queue_history, 2, 0)
-            ctrl_row.addWidget(self.btn_delete_all_originals, 2, 1, 1, 2)
-            v.addLayout(ctrl_row)
+            job_row.addWidget(self.queue_columns_btn)
+            v.addLayout(job_row)
+
+            bulk_row = QtWidgets.QHBoxLayout()
+            bulk_row.setSpacing(6)
+            for b in (self.btn_retry_failed, self.btn_cancel_all,
+                      self.btn_clear_queue_history, self.btn_delete_all_originals):
+                b.setObjectName("GhostButton")
+                bulk_row.addWidget(b)
+            bulk_row.addStretch(1)
+            v.addLayout(bulk_row)
 
             self.queue_table = QtWidgets.QTableWidget(0, 11)
             self.queue_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
@@ -1052,12 +1108,12 @@ if PYSIDE6_AVAILABLE:
         def _build_history_page(self) -> QtWidgets.QWidget:
             page = QtWidgets.QWidget()
             v = QtWidgets.QVBoxLayout(page)
-            v.setContentsMargins(20, 16, 20, 16)
+            v.setContentsMargins(28, 24, 28, 24)
             v.setSpacing(12)
 
             head = QtWidgets.QHBoxLayout()
             self.history_title = QtWidgets.QLabel()
-            self.history_title.setObjectName("HeadingLabel")
+            self.history_title.setObjectName("PageTitle")
             head.addWidget(self.history_title, 1)
             self.btn_history_refresh = QtWidgets.QPushButton()
             assign(self.btn_history_refresh, "retry")
@@ -1124,7 +1180,15 @@ if PYSIDE6_AVAILABLE:
                 QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers
             )
             history_head = self.history_table.horizontalHeader()
+            # Thai headers are long; size columns to their header text so
+            # they are never clipped mid-word, and let the file name stretch.
+            for col in range(1, 8):
+                history_head.setSectionResizeMode(
+                    col, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
             history_head.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
+            history_head.setMinimumSectionSize(72)
+            self.history_table.verticalHeader().setVisible(False)
+            self.history_table.setShowGrid(False)
             history_head.setSectionResizeMode(8, QtWidgets.QHeaderView.ResizeMode.Fixed)
             self.history_table.setColumnWidth(8, 124)
             v.addWidget(self.history_table, 1)
@@ -1138,7 +1202,7 @@ if PYSIDE6_AVAILABLE:
             v.setSpacing(14)
 
             self.settings_title = QtWidgets.QLabel()
-            self.settings_title.setObjectName("HeadingLabel")
+            self.settings_title.setObjectName("PageTitle")
             v.addWidget(self.settings_title)
 
             card = QtWidgets.QFrame()
@@ -1268,6 +1332,9 @@ if PYSIDE6_AVAILABLE:
             self.setUpdatesEnabled(False)
             try:
                 self.setStyleSheet(self._theme_css_cache[theme_name])
+                colors = palette(theme_name)
+                refresh_icons(colors.icon)
+                self.btn_start_compress.setIcon(line_icon("play", colors.on_accent, size=18))
                 self._applied_theme = theme_name
             finally:
                 self.setUpdatesEnabled(True)
@@ -1275,82 +1342,62 @@ if PYSIDE6_AVAILABLE:
         def retranslate_ui(self) -> None:
             t = self.controller.translator.t
             self.setWindowTitle(t("app_title"))
-            self.header_title.setText(t("app_title"))
-            self.header_subtitle.setText(t("app_subtitle"))
 
-            self.btn_nav_dashboard.setText(t("nav_dashboard"))
+            self.btn_nav_dashboard.setText(t("dashboard_nav"))
             self.btn_nav_convert.setText(t("nav_convert"))
             self.btn_nav_queue.setText(t("nav_queue"))
             self.btn_nav_history.setText(t("nav_history"))
-            self.btn_nav_settings.setText(t("nav_settings"))
+            # "&" would be eaten as a mnemonic marker and render as a gap.
+            self.btn_nav_settings.setText(t("nav_settings").replace("&", "&&"))
 
-            self.drop_zone.title_label.setText(t("drop_title"))
-            self.drop_zone.subtitle_label.setText(t("drop_subtitle"))
+            self.drop_zone.title_label.setText(t("dashboard_drop_title"))
+            self.drop_zone.subtitle_label.setText(t("dashboard_formats"))
+            self.drop_zone.drop_strip.setText(t("dashboard_drop_more"))
             self.drop_zone.btn_add_files.setText(t("btn_add_files"))
-            self.drop_zone.btn_add_folder.setText(t("btn_add_folder"))
-            self.drop_zone.btn_clear.setText(t("btn_clear_selection"))
+            self.drop_zone.btn_add_folder.setText(t("dashboard_add_folder"))
+            self.drop_zone.btn_clear.setText(t("dashboard_clear"))
             self.drop_zone.btn_inspect.setText(t("btn_inspect_frames"))
-            self.file_table_title.setText(t("import_preview_header").split("(")[0].strip())
-            self.file_table.setHorizontalHeaderLabels([
-                t("import_preview_col"), t("import_filename_col"),
-                t("import_info_col"), t("import_action_col"),
-            ])
-            # Refresh buttons after language changes even when the file list is unchanged.
-            self._last_import_paths = ()
-            self._refresh_imported_file_table()
+            self.file_table.setAccessibleName(t("dashboard_files"))
+            for row in range(self.file_table.rowCount()):
+                actions = self.file_table.cellWidget(row, 3)
+                self._translate_file_actions(actions)
 
-            self.preset_section_label.setText(
-                "โหมดบีบอัด • เลือกแถวที่เหมาะกับคุณ"
-                if self.controller.translator.language == "th"
-                else "Compression presets • choose a row"
-            )
+            self.preset_section_label.setText(t("dashboard_goal"))
+            self.preset_rows[PresetId.BEST_BALANCE].badge_label.setText(t("dashboard_recommended"))
+            for pid, row in self.preset_rows.items():
+                row.title_label.setText(t(f"dashboard_goal_{pid.name.lower()}"))
+                row.hint_label.setText(t(f"dashboard_hint_{pid.name.lower()}"))
+                row.button.setAccessibleName(row.title_label.text())
+                row.button.setToolTip(t(PRESET_CATALOG[pid].desc_key))
 
-            self.preset_disclaimer_label.setText(t("preset_disclaimer"))
-
-            self.preset_comparison_title.setText(t("preset_comparison_title"))
-            self.preset_tabs.setTabText(0, "ตารางเปรียบเทียบ" if self.controller.translator.language == "th" else "Comparison Table")
-            self.preset_tabs.setTabText(1, "Preset แบบเดิม" if self.controller.translator.language == "th" else "Preset Cards")
-            self.preset_table.setHorizontalHeaderLabels([
-                t("preset_col_name"), t("preset_col_size"),
-                t("preset_col_speed"), t("preset_col_quality"),
-            ])
-            matrix = [
-                ("preset_a_title", ("น้อย–ปานกลาง", "ช้า", "ดีมาก"), ("Low–medium", "Slow", "Excellent")),
-                ("preset_b_title", ("ปานกลาง–มาก", "ช้า", "ดี"), ("Medium–high", "Slow", "Good")),
-                ("preset_c_title", ("มาก", "ช้ามาก", "ลดลงบ้าง"), ("High", "Very slow", "Some quality loss")),
-                ("preset_d_title", ("ปานกลาง", "เร็ว", "ปานกลาง–ดี"), ("Medium", "Fast", "Fair–good")),
-                ("preset_e_title", ("ตามที่กำหนด", "ช้า (2-Pass)", "ขึ้นกับขนาดเป้าหมาย"), ("Target-based", "Slow (2-pass)", "Depends on target")),
-            ]
-            for row, (key, thai, english) in enumerate(matrix):
-                values = (t(key), *(thai if self.controller.translator.language == "th" else english))
-                for col, value in enumerate(values):
-                    self.preset_table.setItem(row, col, QtWidgets.QTableWidgetItem(value))
-            self.pref_quality.setText(t("pref_quality"))
-            self.pref_size.setText(t("pref_size"))
-            self.pref_speed.setText(t("pref_speed"))
-            self.preference_message.setText(t("pref_info"))
-            self._refresh_encoding_details()
-
-            for pid, card in self.preset_cards.items():
-                desc = PRESET_CATALOG[pid]
-                card.badge_label.setText(t(desc.badge_key))
-                card.title_label.setText(t(desc.title_key))
-                card.subtitle_label.setText(t(desc.subtitle_key))
-                card.desc_label.setText(t(desc.desc_key))
-
-            self.target_size_label.setText(t("label_target_size"))
-            self.lbl_compat.setText(t("label_compatibility"))
-            self.compat_combo.setItemText(0, t("compat_modern_android"))
-            self.compat_combo.setItemText(1, t("compat_max_compatibility"))
+            self.target_size_spin.setAccessibleName(t("label_target_size"))
+            self.target_unit_combo.setAccessibleName(t("dashboard_target_unit"))
+            self.lbl_compat.setText(t("dashboard_play_on"))
+            self.compat_buttons[CompatibilityMode.MODERN_ANDROID].setText(t("dashboard_h265"))
+            self.compat_buttons[CompatibilityMode.MAX_COMPATIBILITY].setText(t("dashboard_h264"))
             self.lbl_format.setText(t("label_output_format"))
 
-            self.lbl_out_dir.setText(t("label_output_folder"))
-            self.btn_save_out_default.setText(t("btn_default_folder"))
-            self.operation_label.setText(t("operation_label"))
-            self.operation_combo.setItemText(0, t("operation_compress"))
-            self.operation_combo.setItemText(1, t("operation_convert"))
-            self.operation_combo.setItemText(2, t("operation_both"))
-            self.btn_browse_out.setText(t("btn_browse_output"))
+            self.lbl_out_dir.setText(t("dashboard_save_to"))
+            self.lbl_out_dir.setBuddy(self.out_dir_edit)
+            self.out_dir_edit.setAccessibleName(self.lbl_out_dir.text())
+            self.btn_save_out_default.setText(t("dashboard_save_default"))
+            self.operation_label.setText(t("dashboard_mode"))
+            for index, mode in enumerate(("compress", "convert", "both")):
+                self.operation_combo.setItemText(index, t(f"dashboard_mode_{mode}"))
+                if mode in self.operation_buttons:
+                    self.operation_buttons[mode].setText(t(f"dashboard_mode_{mode}"))
+            self.btn_browse_out.setText(t("dashboard_change"))
+            self.batch_estimate_title.setText(t("dashboard_estimated"))
+            self.batch_estimate_label.setToolTip(t("dashboard_estimate_explanation"))
+
+            self.advanced_dialog.setWindowTitle(t("dashboard_advanced"))
+            self.export_heading.setText(t("dashboard_export"))
+            self.encoder_heading.setText(t("dashboard_encoder"))
+            self.btn_close_advanced.setText(t("dashboard_done"))
+            self.adv_encoder_combo.setItemText(0, t("dashboard_auto_encoder"))
+            self.chk_adv_override.setText(t("dashboard_manual_encoder"))
+            for key, label in self.advanced_labels.items():
+                label.setText(t(key))
 
             self.lbl_image_format.setText(t("image_format_label"))
             self.lbl_image_preset.setText(t("image_profile_label"))
@@ -1380,26 +1427,10 @@ if PYSIDE6_AVAILABLE:
             self.image_quality_spin.setEnabled(
                 self.image_preset_combo.currentData() == ImagePreset.CUSTOM.value
             )
-            self.btn_toggle_export_options.setText(
-                ("ตั้งค่า Export เพิ่มเติม ▴" if self.btn_toggle_export_options.isChecked()
-                 else "ตั้งค่า Export เพิ่มเติม ▾")
-                if self.controller.translator.language == "th"
-                else ("More export settings ▴" if self.btn_toggle_export_options.isChecked()
-                      else "More export settings ▾")
-            )
-            self.btn_start_compress.setText(t("btn_start_compress"))
+            self._refresh_export_toggle_caption()
+            self.chk_max_two_pass.setText(t("dashboard_two_pass"))
+            self.chk_max_two_pass.setToolTip(t("dashboard_two_pass_help"))
             self._on_operation_changed()
-            self.btn_toggle_advanced.setText(t("advanced_toggle"))
-            self.chk_max_two_pass.setText(
-                "เปิด 2-Pass (ช้าลง • ตั้งเป้าบิตเรตวิดีโอประมาณครึ่งหนึ่งของต้นฉบับ)"
-                if self.controller.translator.language == "th"
-                else "Enable 2-Pass (slower • targets ~50% of source video bitrate)"
-            )
-            self.chk_max_two_pass.setToolTip(
-                "2-Pass ใช้การควบคุมบิตเรต ไม่ใช่ CRF • ขนาดจริงและคุณภาพขึ้นอยู่กับไฟล์"
-                if self.controller.translator.language == "th"
-                else "Switches from CRF to bitrate-based 2-pass. Size and quality vary by content."
-            )
 
             self.convert_title.setText(t("nav_convert"))
 
@@ -1478,7 +1509,6 @@ if PYSIDE6_AVAILABLE:
             if lang:
                 self.controller.set_language(str(lang))
                 self.retranslate_ui()
-                self._refresh_selection_summary()
 
         def _toggle_theme(self) -> None:
             next_theme = "light" if self.controller.settings.theme == "dark" else "dark"
@@ -1491,100 +1521,112 @@ if PYSIDE6_AVAILABLE:
             self._restyle_history_summary()
 
 
-        def _on_preset_selected(self, preset_id: PresetId, *, from_preferences: bool = False) -> None:
+        def _on_preset_selected(self, preset_id: PresetId) -> None:
             self.controller.active_preset = preset_id
-            if not from_preferences:
-                for preference in (self.pref_quality, self.pref_size, self.pref_speed):
-                    with QtCore.QSignalBlocker(preference):
-                        preference.setChecked(False)
-                self.preference_message.setText(self.controller.translator.t("pref_info"))
-                self.preference_message.setVisible(False)
-            with QtCore.QSignalBlocker(self.preset_table):
-                self.preset_table.selectRow(list(PresetId).index(preset_id))
-            self._refresh_encoding_details()
-            for pid, card in self.preset_cards.items():
-                card.set_selected(pid == preset_id)
+            for pid, row in self.preset_rows.items():
+                row.set_selected(pid == preset_id)
             self.target_size_frame.setVisible(preset_id == PresetId.CUSTOM_SIZE)
             self.chk_max_two_pass.setVisible(preset_id == PresetId.MAX_SPACE_SAVING)
             self._refresh_selection_summary()
 
-
-        def _on_preferences_changed(self, *_args: object) -> None:
-            quality = self.pref_quality.isChecked()
-            small = self.pref_size.isChecked()
-            speed = self.pref_speed.isChecked()
-            if not (quality or small or speed):
-                self.preference_message.setText(self.controller.translator.t("pref_info"))
-                self.preference_message.setVisible(False)
-                return
-            if small and quality:
-                recommended = PresetId.BEST_BALANCE
-            elif speed:
-                recommended = PresetId.FASTEST
-            elif small:
-                recommended = PresetId.MAX_SPACE_SAVING
-            else:
-                recommended = PresetId.BEST_QUALITY
-            self._on_preset_selected(recommended, from_preferences=True)
-            self.preference_message.setVisible(True)
-            self.preference_message.setText(
-                self.controller.translator.t("pref_conflict")
-                if sum((quality, small, speed)) > 1
-                else self.controller.translator.t("preset_comparison_hint")
+        def _preset_size_ratio(self, preset_id: PresetId) -> float:
+            # CRF does not prescribe a bitrate. Anchor the rough guideline at
+            # 45% remaining for Balance, and model relative CRF differences.
+            crf_field = (
+                "default_crf_h265"
+                if self.controller.compatibility_mode == CompatibilityMode.MODERN_ANDROID
+                else "default_crf_h264"
             )
+            balance_crf = getattr(PRESET_CATALOG[PresetId.BEST_BALANCE], crf_field)
+            crf = getattr(PRESET_CATALOG[preset_id], crf_field)
+            speed_factor = 1.36 if PRESET_CATALOG[preset_id].prefers_gpu else 1.0
+            return 0.45 * 2 ** ((balance_crf - crf) / 6) * speed_factor
+
+        def _estimate_output_bytes(self, media: MediaMetadata) -> Optional[int]:
+            controller = self.controller
+            video = media.primary_video
+            if (media.media_kind != "video" or video is None or media.file_size_bytes <= 0
+                    or media.duration_seconds <= 0):
+                return None
+            mode = self.operation_combo.currentData()
+            if mode == "convert" and controller.check_conversion_mode(
+                media, controller.target_container
+            )[0] == OperationMode.SMART_REMUX:
+                return media.file_size_bytes
+            preset = controller.active_preset
+            if preset == PresetId.CUSTOM_SIZE:
+                plan = controller.preview_target_size_plan(media)
+                return plan.target_bytes if plan.is_feasible else None
+            if controller.advanced_options.override_enabled:
+                return None
+            if (preset == PresetId.MAX_SPACE_SAVING and mode != "convert"
+                    and controller.advanced_options.max_saving_two_pass):
+                audio_bps = media.total_audio_bitrate_bps
+                video_bps = (
+                    video.bit_rate or max(0, media.overall_bit_rate - audio_bps)
+                    or int(media.file_size_bytes * 8 / media.duration_seconds)
+                )
+                target_video_bps = max(64, int(video_bps * 0.50 / 1000)) * 1000
+                return round((target_video_bps + audio_bps) * media.duration_seconds / 8 * 1.02)
+            if controller.target_container == "webm" or media.already_efficient:
+                return None
+            return round(media.file_size_bytes * self._preset_size_ratio(preset))
 
         def _refresh_encoding_details(self) -> None:
-            if not hasattr(self, "encoding_details_label"):
-                return
-            p = PRESET_CATALOG[self.controller.active_preset]
-            if p.uses_two_pass:
-                detail = f"2-Pass • Target {self.controller.target_size_mb:g} MB • size not exact"
-            elif (p.preset_id == PresetId.MAX_SPACE_SAVING
-                  and self.chk_max_two_pass.isChecked()):
-                detail = "2-Pass • ~50% source video bitrate target • slower; size/quality vary"
+            t = self.controller.translator.t
+            controller = self.controller
+            mode = self.operation_combo.currentData()
+            container = controller.target_container.upper()
+            codec = (
+                "VP9" if container == "WEBM"
+                else "H.265" if controller.compatibility_mode == CompatibilityMode.MODERN_ANDROID
+                else "H.264"
+            )
+            preset = controller.active_preset
+            if mode == "convert":
+                details = t("dashboard_remux")
+            elif controller.advanced_options.override_enabled:
+                details = t("dashboard_manual_hint")
+            elif preset == PresetId.CUSTOM_SIZE or (
+                preset == PresetId.MAX_SPACE_SAVING and controller.advanced_options.max_saving_two_pass
+            ):
+                details = f"{codec} · {t('dashboard_two_pass_short')}"
             else:
-                crf = (p.default_crf_h265 if self.controller.compatibility_mode ==
-                       CompatibilityMode.MODERN_ANDROID else p.default_crf_h264)
-                detail = f"1-Pass • CRF {crf} • Encoder preset: {p.encoder_preset}"
-            codec = ("HEVC/H.265" if self.controller.compatibility_mode ==
-                     CompatibilityMode.MODERN_ANDROID else "H.264")
-            if p.prefers_gpu:
-                detail += " • GPU (if supported)"
-
-            if hasattr(self, "chk_adv_override") and self.chk_adv_override.isChecked():
-                detail += " • Manual overrides enabled (see Advanced)"
-            self.encoding_details_label.setText(f"{codec} • {detail} • {self.controller.target_container.upper()}")
+                desc = PRESET_CATALOG[preset]
+                crf = desc.default_crf_h265 if codec == "H.265" else desc.default_crf_h264
+                details = f"{codec} · CRF {crf}" if codec != "VP9" else codec
+            self.encoding_details_label.setText(f"{container} · {details}")
 
         def _on_operation_changed(self, *_args: object) -> None:
             mode = self.operation_combo.currentData()
             t = self.controller.translator.t
-            self.btn_start_compress.setText(
-                t("btn_start_convert") if mode == "convert" else t("btn_start_compress")
-            )
+            self.operation_group.setExclusive(False)
+            for choice, button in self.operation_buttons.items():
+                button.setChecked(choice == mode)
+            self.operation_group.setExclusive(True)
+            title_key = {
+                "compress": "nav_dashboard", "convert": "dashboard_mode_convert",
+                "both": "dashboard_mode_both",
+            }[mode]
+            self.header_title.setText(t(title_key))
+            self.btn_start_compress.setText(t(f"dashboard_start_{mode}"))
+            self._refresh_selection_summary()
 
         def _on_target_size_changed(self) -> None:
             val = float(self.target_size_spin.value())
             if self.target_unit_combo.currentText() == "GB":
                 val *= 1024.0
-
             self.controller.target_size_mb = val
-            self._refresh_encoding_details()
             self._refresh_selection_summary()
 
-        def _on_compat_changed(self) -> None:
-            data = self.compat_combo.currentData()
-            if data:
-
-                self.controller.compatibility_mode = CompatibilityMode(str(data))
-                self._refresh_encoding_details()
-                self._refresh_selection_summary()
+        def _on_compat_changed(self, mode: CompatibilityMode) -> None:
+            self.controller.compatibility_mode = mode
+            self._refresh_selection_summary()
 
         def _on_format_changed(self) -> None:
             data = self.format_combo.currentData()
             if data:
-
                 self.controller.target_container = str(data)
-                self._refresh_encoding_details()
                 self._refresh_selection_summary()
 
         def _browse_output_dir(self) -> None:
@@ -1621,7 +1663,16 @@ if PYSIDE6_AVAILABLE:
             self.btn_save_out_default.setText(self.controller.translator.t("default_folder_saved"))
 
         def _toggle_advanced_panel(self, checked: bool) -> None:
-            self.advanced_panel.setVisible(checked)
+            if checked:
+                self.export_options.show()
+                self.advanced_dialog.open()
+            else:
+                self.advanced_dialog.reject()
+
+        def _advanced_dialog_finished(self, _result: int) -> None:
+            self.export_options.hide()
+            with QtCore.QSignalBlocker(self.btn_toggle_export_options):
+                self.btn_toggle_export_options.setChecked(False)
 
         def _sync_advanced_options(self) -> None:
             adv = self.controller.advanced_options
@@ -1632,6 +1683,7 @@ if PYSIDE6_AVAILABLE:
             adv.encoder_speed_preset = str(self.adv_preset_combo.currentData() or "medium")
             adv.audio_codec = str(self.adv_audio_combo.currentData() or "copy")
             adv.max_saving_two_pass = self.chk_max_two_pass.isChecked()
+            self._refresh_selection_summary()
 
         def _on_paths_dropped(self, paths: list[str]) -> None:
             """Never run ffprobe or image decoding on the Qt event thread."""
@@ -1703,8 +1755,8 @@ if PYSIDE6_AVAILABLE:
                 self._import_busy = False
                 self.drop_zone.btn_add_files.setEnabled(True)
                 self.drop_zone.btn_add_folder.setEnabled(True)
-                self.drop_zone.btn_clear.setEnabled(True)
-                self.btn_start_compress.setEnabled(True)
+                self.drop_zone.btn_clear.setEnabled(bool(self.controller.selected_files))
+                self.btn_start_compress.setEnabled(bool(self.controller.selected_files))
                 self._begin_next_import()
 
         def _preview_input_row(self, row: int, _column: int) -> None:
@@ -1724,46 +1776,88 @@ if PYSIDE6_AVAILABLE:
         def _refresh_imported_file_table(self) -> None:
             files = self.controller.selected_files
             keys = tuple(str(meta.file_path.resolve()) for meta in files)
-            self.file_table_title.setVisible(bool(files))
+            self.drop_zone.empty_state.setVisible(not files)
+            self.drop_zone.drop_strip.setVisible(bool(files))
             self.file_table.setVisible(bool(files))
             if keys == self._last_import_paths:
                 return
             self._last_import_paths = keys
+            scroll = self.file_table.verticalScrollBar()
+            previous_position = scroll.value()
+            for row in range(self.file_table.rowCount()):
+                for col in range(self.file_table.columnCount()):
+                    cell = self.file_table.cellWidget(row, col)
+                    if cell:
+                        cell.hide()
+            self.file_table.setRowCount(0)
             self.file_table.setRowCount(len(files))
-            t = self.controller.translator.t
-            for row, media in enumerate(files):
-                path = media.file_path.resolve()
-                thumb = QtWidgets.QTableWidgetItem("🖼" if media.media_kind == "image" else "🎞")
-                self.file_table.setItem(row, 0, thumb)
-                item = QtWidgets.QTableWidgetItem(path.name)
-                item.setToolTip(str(path))
-                item.setData(Qt.ItemDataRole.UserRole, str(path))
-                self.file_table.setItem(row, 1, item)
-                v = media.primary_video
-                details = f"{format_bytes(media.file_size_bytes)}"
-                if v:
-                    details += f" • {v.resolution_label} • {v.codec_name} • {v.fps:.1f}fps"
+            for row, (path_str, media) in enumerate(zip(keys, files)):
+                path = Path(path_str)
+                for col in range(self.file_table.columnCount()):
+                    self.file_table.setItem(row, col, QtWidgets.QTableWidgetItem())
+                item = self.file_table.item(row, 1)
+                item.setToolTip(path_str)
+                item.setData(Qt.ItemDataRole.UserRole, path_str)
+
+                thumb_cell = QtWidgets.QWidget()
+                thumb_layout = QtWidgets.QHBoxLayout(thumb_cell)
+                thumb_layout.setContentsMargins(4, 0, 4, 0)
+                thumb_cell.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                thumb = QtWidgets.QLabel()
+                thumb.setObjectName("FileThumbnail")
+                thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                thumb.setFixedSize(64, 38)
+                thumb_layout.addWidget(thumb, 0, Qt.AlignmentFlag.AlignCenter)
+                self.file_table.setCellWidget(row, 0, thumb_cell)
+
+                video = media.primary_video
+                if video:
+                    codec = {"h264": "H.264", "hevc": "H.265"}.get(video.codec_name, video.codec_name.upper())
+                    duration = format_duration(media.duration_seconds) if media.duration_seconds > 0 else "—"
+                    details = f"{video.resolution_label} · {duration} · {codec}"
                 elif media.media_kind == "image":
-                    details += f" • Photo {media.image_width}x{media.image_height} • {media.container_format.upper()}"
-                details_item = QtWidgets.QTableWidgetItem(details)
-                details_item.setToolTip(details)
-                self.file_table.setItem(row, 2, details_item)
+                    details = f"{media.image_width}×{media.image_height} · {media.container_format.upper()}"
+                else:
+                    details = "—"
+                description = FileRowText()
+                self.file_table.setCellWidget(row, 1, description)
+                description.set_lines(path.name, details)
+                self.file_table.setCellWidget(row, 2, FileRowText(align_right=True))
+
                 actions = QtWidgets.QWidget()
                 buttons = QtWidgets.QHBoxLayout(actions)
-                buttons.setContentsMargins(2, 1, 2, 1)
+                buttons.setContentsMargins(0, 0, 2, 0)
+                buttons.setSpacing(0)
                 open_btn = QtWidgets.QToolButton()
-                open_btn.setText(t("import_open"))
+                open_btn.setObjectName("FileOpen")
+                open_btn.setFixedSize(30, 30)
+                assign(open_btn, "preview", size=14)
                 remove_btn = QtWidgets.QToolButton()
+                remove_btn.setObjectName("FileRemove")
+                remove_btn.setFixedSize(30, 30)
                 remove_btn.setText("✕")
-                remove_btn.setToolTip(t("import_remove"))
                 open_btn.clicked.connect(lambda _checked=False, p=path: self._open_input_file(p))
                 remove_btn.clicked.connect(lambda _checked=False, p=path: self._remove_imported_file(p))
                 buttons.addWidget(open_btn)
                 buttons.addWidget(remove_btn)
+                self._translate_file_actions(actions)
                 self.file_table.setCellWidget(row, 3, actions)
                 self.file_table.setRowHeight(row, 58)
-                if self.controller.binaries:
+                if self.controller.binaries or media.media_kind == "image":
                     self._queue_thumbnail(media)
+            if files:
+                amount = self.file_table.cellWidget(0, 2).name_label
+                amount.ensurePolished()
+                minimum_width = amount.fontMetrics().horizontalAdvance("≈ 50000.00 GB") + 16
+                self.file_table.setColumnWidth(2, max(112, minimum_width))
+            scroll.setValue(previous_position)
+
+        def _translate_file_actions(self, actions: QtWidgets.QWidget) -> None:
+            t = self.controller.translator.t
+            for name, key in (("FileOpen", "import_open"), ("FileRemove", "import_remove")):
+                button = actions.findChild(QtWidgets.QToolButton, name)
+                button.setToolTip(t(key))
+                button.setAccessibleName(t(key))
 
         def _queue_thumbnail(self, media) -> None:
             path = media.file_path.resolve()
@@ -1802,15 +1896,14 @@ if PYSIDE6_AVAILABLE:
             if pixmap.isNull():
                 return
             pixmap = pixmap.scaled(
-                74, 44, Qt.AspectRatioMode.KeepAspectRatio,
+                64, 38, Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
             for row in range(self.file_table.rowCount()):
                 item = self.file_table.item(row, 1)
-                icon_cell = self.file_table.item(row, 0)
-                if item and icon_cell and item.data(Qt.ItemDataRole.UserRole) == original:
-                    icon_cell.setText("")
-                    icon_cell.setIcon(QtGui.QIcon(pixmap))
+                if item and item.data(Qt.ItemDataRole.UserRole) == original:
+                    thumb = self.file_table.cellWidget(row, 0).findChild(QtWidgets.QLabel)
+                    thumb.setPixmap(pixmap)
                     break
 
         def _prompt_add_files(self) -> None:
@@ -1844,69 +1937,77 @@ if PYSIDE6_AVAILABLE:
             original = list(self.controller.selected_files)
             try:
                 self.controller.selected_files = [video, *(m for m in original if m is not video)]
-                dlg = BeforeAfterCompareDialog(self.controller, self)
+                parent = self.advanced_dialog if self.advanced_dialog.isVisible() else self
+                dlg = BeforeAfterCompareDialog(self.controller, parent)
                 dlg.exec()
             finally:
                 self.controller.selected_files = original
 
         def _refresh_selection_summary(self) -> None:
             files = self.controller.selected_files
+            t = self.controller.translator.t
             self._refresh_imported_file_table()
-            if not files:
-                self.file_summary_label.setText("No videos selected yet.")
-                self.warning_banner.setVisible(False)
-                self.target_plan_status.setText("")
-                return
+            self._refresh_encoding_details()
 
-            total_bytes = sum(m.file_size_bytes for m in files)
-            first = files[0]
-            v = first.primary_video
-            v_desc = (
-                f"{v.resolution_label} • {v.fps:.0f}fps • {v.codec_name.upper()} • {v.hdr_format_name}"
-                if v else (
-                    f"Photo {first.image_width}x{first.image_height} • {first.container_format.upper()}"
-                    if first.media_kind == "image" else "Unknown Video"
-                )
-            )
+            total_bytes = sum(max(0, m.file_size_bytes) for m in files)
+            total_source = format_bytes(total_bytes)
             self.file_summary_label.setText(
-                f"{'เลือก' if self.controller.translator.language == 'th' else 'Selected'} "
-                f"{len(files)} files • {format_bytes(total_bytes)} • {first.file_path.name} [{v_desc}]"
+                t("dashboard_file_count", count=len(files), size=total_source)
+            )
+            self.btn_start_compress.setEnabled(bool(files) and not self._import_busy)
+            self.drop_zone.btn_clear.setEnabled(bool(files) and not self._import_busy)
+            video = next((m for m in files if m.primary_video is not None), None)
+            self.drop_zone.btn_inspect.setEnabled(video is not None)
+
+            estimates = []
+            for row, media in enumerate(files):
+                result = self._estimate_output_bytes(media)
+                estimates.append(result)
+                size = format_bytes(media.file_size_bytes) if media.file_size_bytes > 0 else "—"
+                result_label = f"≈ {format_bytes(result)}" if result is not None else "—"
+                self.file_table.cellWidget(row, 2).set_lines(
+                    result_label, t("dashboard_from_size", size=size)
+                )
+            self.batch_estimate_label.setText(
+                f"{total_source} → ≈ {format_bytes(sum(estimates))}"
+                if estimates and None not in estimates else "—"
             )
 
-            video = next((m for m in files if m.media_kind == "video"), None)
-            if self.controller.active_preset == PresetId.CUSTOM_SIZE and video:
-                plan = self.controller.preview_target_size_plan(video)
-                self.target_plan_status.setText(plan.explanation)
-            else:
-                self.target_plan_status.setText("")
+            mode = self.operation_combo.currentData()
+            for pid, row in self.preset_rows.items():
+                if mode == "convert":
+                    outcome = t("dashboard_if_transcoded")
+                elif pid == PresetId.CUSTOM_SIZE:
+                    outcome = t("dashboard_size_outcome")
+                elif pid == PresetId.MAX_SPACE_SAVING and self.chk_max_two_pass.isChecked():
+                    outcome = t("dashboard_two_pass_outcome")
+                else:
+                    reduction = round((1 - self._preset_size_ratio(pid)) * 20) * 5
+                    outcome = t("dashboard_reduction", percent=reduction)
+                row.outcome_label.setText(outcome)
 
-            # During dashboard construction the separate Convert page has not
-            # been created yet, so this label may not exist when preloaded
-            # photos are present in the controller.
+            plan_text = (
+                self.controller.preview_target_size_plan(video).explanation
+                if video and self.controller.active_preset == PresetId.CUSTOM_SIZE else ""
+            )
+            self.target_plan_status.setText(plan_text)
+            self.target_plan_status.setVisible(bool(plan_text))
             if hasattr(self, "convert_mode_banner"):
                 if video:
-                    mode, reason = self.controller.check_conversion_mode(
+                    conversion, reason = self.controller.check_conversion_mode(
                         video, self.controller.target_container
                     )
-                    self.convert_mode_banner.setText(f"{mode.value}: {reason}")
+                    self.convert_mode_banner.setText(f"{conversion.value}: {reason}")
                 else:
-                    self.convert_mode_banner.setText(
-                        self.controller.translator.t("image_support_note")
-                    )
+                    self.convert_mode_banner.setText(t("image_support_note"))
 
-            warnings = self.controller.evaluate_active_warnings()
-            if warnings:
-                self.warning_banner.setText("\n".join(warnings))
-                self.warning_banner.setVisible(True)
-            else:
-                self.warning_banner.setVisible(False)
+            warnings = self.controller.evaluate_active_warnings() if files else []
+            self.warning_banner.setText("\n".join(warnings))
+            self.warning_scroll.setVisible(bool(warnings))
 
         def _refresh_export_toggle_caption(self) -> None:
-            thai = self.controller.translator.language == "th"
-            expanded = self.btn_toggle_export_options.isChecked()
             self.btn_toggle_export_options.setText(
-                ("ตั้งค่า Export เพิ่มเติม ▴" if expanded else "ตั้งค่า Export เพิ่มเติม ▾")
-                if thai else ("More export settings ▴" if expanded else "More export settings ▾")
+                self.controller.translator.t("dashboard_advanced") + " ▸"
             )
 
         def _on_output_preferences_changed(self, *_args: object) -> bool:
@@ -2047,7 +2148,7 @@ if PYSIDE6_AVAILABLE:
                     self.warning_banner.setText(
                         self.controller.translator.t("usb_disconnected")
                     )
-                    self.warning_banner.setVisible(True)
+                    self.warning_scroll.show()
             else:
                 result_item.setText(item.resource_summary)
             self.queue_table.setItem(row, 7, result_item)
@@ -2321,7 +2422,7 @@ if PYSIDE6_AVAILABLE:
             return ("-" if value < 0 else "") + format_bytes(abs(value))
 
         def _history_palette(self):
-            return DARK_PALETTE if self.controller.settings.theme == "dark" else LIGHT_PALETTE
+            return palette(self.controller.settings.theme)
 
         def _refresh_history_table(self) -> None:
             """Render immutable completed-job snapshots; no source needed."""

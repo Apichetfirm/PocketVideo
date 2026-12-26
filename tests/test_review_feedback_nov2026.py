@@ -164,8 +164,16 @@ class UiReviewRegressionTests(unittest.TestCase):
                 window._on_preset_selected(PresetId.BEST_BALANCE)
                 self.assertTrue(window.chk_max_two_pass.isHidden())
                 window.apply_theme("light")
-                self.assertIn("QFrame#PresetCard[selected=", window.styleSheet())
-                self.assertIn("selection-background-color: #0284C7", window.styleSheet())
+                self.assertTrue(window.preset_rows[PresetId.BEST_BALANCE].property("selected"))
+                self.assertTrue(window.preset_rows[PresetId.BEST_BALANCE].button.isChecked())
+                self.assertFalse(window.preset_rows[PresetId.MAX_SPACE_SAVING].property("selected"))
+                # Light mode must still give selected rows a visible highlight
+                # (colour comes from the active design palette, not a fixed hex).
+                from pocketvideo.ui.theme import palette
+                light = palette("light")
+                self.assertNotEqual(light.bg_card_selected, light.bg_card)
+                self.assertIn(f"selection-background-color: {light.bg_card_selected}",
+                              window.styleSheet())
             finally:
                 window.close()
                 app.processEvents()
